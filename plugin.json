@@ -1,0 +1,122 @@
+{
+  "apiVersion": "2.0",
+  "id": "lzc-movie-bilibili",
+  "name": "B站订阅",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.8",
+  "author": "AXY520",
+  "description": "订阅与浏览 B站 UP 主更新、稍后再看、收藏夹与热门视频，支持 BV/链接直达、多P合集连播、断点续播与 1080P60/4K 高画质原生播放",
+  "repository": "https://github.com/AXY520/lzc-movie-bilibili",
+  "runtime": {
+    "backend": "backend.js",
+    "frontend": {
+      "entry": "frontend.mjs",
+      "style": "style.css"
+    }
+  },
+  "permissions": ["network", "storage"],
+  "contributes": {
+    "serve": [
+      { "route": "stream", "auth": "signed" },
+      { "route": "master", "auth": "signed" },
+      { "route": "media", "auth": "signed" },
+      { "route": "seg", "auth": "signed" }
+    ]
+  },
+  "uninstall": {
+    "dataDescription": {
+      "zh": "本地订阅的 UP 主列表、播放续播进度与 B站登录 Cookie",
+      "en": "Subscribed Bilibili creators, resume progress, and Bilibili login Cookie"
+    }
+  },
+  "settings": [
+    {
+      "key": "defaultTab",
+      "label": "默认首页频道",
+      "type": "select",
+      "default": "dynamic",
+      "frontendReadable": true,
+      "description": "进入「B站订阅」页面时默认展示的频道",
+      "options": [
+        { "label": "动态更新", "value": "dynamic" },
+        { "label": "订阅 UP", "value": "subscriptions" },
+        { "label": "稍后再看", "value": "toview" },
+        { "label": "我的收藏夹", "value": "favorites" },
+        { "label": "热门视频", "value": "popular" }
+      ]
+    },
+    {
+      "key": "streamMode",
+      "label": "视频流模式",
+      "type": "select",
+      "default": "auto",
+      "frontendReadable": true,
+      "description": "智能模式优先将 DASH 拼装为 HLS v7（支持 1080P60/4K 及播放器内切换画质），不可用时自动回退单文件 MP4",
+      "options": [
+        { "label": "智能优选（推荐）", "value": "auto" },
+        { "label": "高画质 HLS（支持 1080P60/4K）", "value": "hls" },
+        { "label": "兼容 MP4 直连（最高 1080P）", "value": "mp4" }
+      ]
+    },
+    {
+      "key": "preferredQuality",
+      "label": "首选清晰度",
+      "type": "select",
+      "default": "120",
+      "frontendReadable": true,
+      "description": "实际清晰度取决于视频片源与 B站账号权限（未登录最高 720P，登录 Cookie 最高 1080P，大会员最高 4K/1080P60）",
+      "options": [
+        { "label": "4K 超清 (2160P)", "value": "120" },
+        { "label": "1080P60 高帧率", "value": "116" },
+        { "label": "1080P+ 高码率", "value": "112" },
+        { "label": "1080P 高清", "value": "80" },
+        { "label": "720P 高清", "value": "64" },
+        { "label": "480P 清晰", "value": "32" }
+      ]
+    },
+    {
+      "key": "preferredCodec",
+      "label": "首选视频编码",
+      "type": "select",
+      "default": "avc",
+      "frontendReadable": true,
+      "description": "H.264 兼容性最广；HEVC 码率更省且部分 4K 片源仅提供 HEVC",
+      "options": [
+        { "label": "H.264 / AVC（兼容性最佳）", "value": "avc" },
+        { "label": "H.265 / HEVC（高压缩比）", "value": "hevc" }
+      ]
+    },
+    {
+      "key": "showHomeSection",
+      "label": "在影视首页展示 B站更新",
+      "type": "boolean",
+      "default": true,
+      "frontendReadable": true,
+      "description": "在懒猫影视首页显示「B站更新」与「稍后再看」横排栏目"
+    },
+    {
+      "key": "syncBiliHistory",
+      "label": "同步播放进度到 B站历史",
+      "type": "boolean",
+      "default": true,
+      "frontendReadable": true,
+      "description": "配置 B站 Cookie 后，将本插件的观看进度同步回 B站官方历史记录"
+    },
+    {
+      "key": "refreshOnOpen",
+      "label": "每次打开自动刷新",
+      "type": "boolean",
+      "default": true,
+      "frontendReadable": true,
+      "description": "开启后每次打开或切回「B站订阅」页面自动刷新最新视频列表；关闭则保留上次列表，仅手动点击刷新时更新"
+    },
+    {
+      "key": "bilibiliCookie",
+      "label": "B站登录 Cookie",
+      "type": "password",
+      "secret": true,
+      "placeholder": "可选，粘贴完整 Cookie（含 SESSDATA、bili_jct、DedeUserID）",
+      "description": "保存在插件密钥存储中（日志自动脱敏）。配置后可同步动态更新、稍后再看、收藏夹、回写历史并解锁 1080P/4K 高画质；留空也可免登录订阅 UP 主和看热门视频"
+    }
+  ]
+}
