@@ -73,6 +73,16 @@ function https(value) {
   return String(value || "").trim().replace(/^(?:http:)?\/\//i, "https://");
 }
 
+function biliThumbnail(value, avatar = false) {
+  const url = https(value);
+  const match = /^(https:\/\/i[a-z\d-]*\.hdslb\.com\/bfs\/)([^?#]+)([?#].*)?$/i.exec(url);
+  if (!match) return url;
+  const [, base, path, tail = ""] = match;
+  if (/@|%40|\.(?:gif|svgz?)$/i.test(path) || (avatar && !path.startsWith("face/"))) return url;
+  const size = avatar ? "128w_128h" : "640w_360h";
+  return `${base}${path}@${size}_1c.webp${tail}`;
+}
+
 function cleanText(value) {
   const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
   return String(value ?? "").replace(/<\/?em\b[^>]*>/gi, "").replace(
@@ -126,7 +136,7 @@ function account() {
 }
 
 function publicAuth({ loggedIn, source, mid, name, face, updatedAt }) {
-  return { loggedIn, source, mid, name: name || (mid ? "UID " + mid : ""), face, updatedAt };
+  return { loggedIn, source, mid, name: name || (mid ? "UID " + mid : ""), face: biliThumbnail(face, true), updatedAt };
 }
 
 function requestHeaders(cookie) {
@@ -324,6 +334,10 @@ function upCard(row, source, subscribed) {
   };
 }
 
+function withAvatarThumbnail(up) {
+  return { ...up, face: biliThumbnail(up.face, true) };
+}
+
 async function upInfo(mid, acct) {
   return cached("up:v1:" + mid, 600, async () => {
     let data;
@@ -370,6 +384,7 @@ function mergeProgress(items, subs) {
     const record = progress[itemId(item.bvid, item.cid)] || latest.get(item.bvid);
     return {
       ...item, subscribed: subs.has(item.ownerMid),
+      cover: biliThumbnail(item.cover), ownerFace: biliThumbnail(item.ownerFace, true),
       progressSec: record ? record.progressSec : item.progressSec,
       completed: record ? record.completed : item.completed,
     };
@@ -610,7 +625,7 @@ function episode(row, defaults, progress) {
   const record = progress[id];
   return {
     id, bvid, cid, aid: int(row.aid || defaults.aid), title: cleanText(row.title || row.part || defaults.title),
-    cover: https(row.cover || defaults.cover), duration: seconds(row.duration || defaults.duration),
+    cover: biliThumbnail(row.cover || defaults.cover), duration: seconds(row.duration || defaults.duration),
     progressSec: record?.progressSec || 0, completed: Boolean(record?.completed),
   };
 }
@@ -637,11 +652,11 @@ function describeVideo(data, local, progress) {
       }
     }
     if (episodes.length) {
-      collection = { id: String(season.id || ""), title: cleanText(season.title), cover: https(season.cover), episodes };
+      collection = { id: String(season.id || ""), title: cleanText(season.title), cover: biliThumbnail(season.cover), episodes };
     }
   }
   const owner = upCard(data.owner || {}, local.has(card.ownerMid) ? "local" : "bili", local.has(card.ownerMid));
-  return { ...card, owner, desc: String(data.desc || ""), parts, collection };
+  return { ...card, cover: biliThumbnail(card.cover), owner: withAvatarThumbnail(owner), desc: String(data.desc || ""), parts, collection };
 }
 
 async function playurl(ref, options, acct, dash) {
@@ -1443,7 +1458,7 @@ const actions = {
     }
     const subs = subMap(local);
     response.items = mergeProgress(response.items, subs);
-    response.matchedUps = response.matchedUps.map(up => subs.get(up.mid) || up);
+    response.matchedUps = response.matchedUps.map(up => withAvatarThumbnail(subs.get(up.mid) || up));
     return response;
   },
 
@@ -1563,7 +1578,7 @@ const actions = {
           id: entry.id, bvid: entry.bvid, aid: entry.aid, cid: entry.cid,
           title: cleanText(entry.part || entry.title) || detail.title,
           url: signed(route, isCurrent ? { sid } : { ...videoRef(entry), cid: entry.cid, ...options }),
-          logo: entry.cover || detail.cover, isLive: false, startTime: resume ? entry.progressSec : 0,
+          logo: mediaUrl(entry.cover) || mediaUrl(detail.cover), isLive: false, startTime: resume ? entry.progressSec : 0,
           duration: entry.duration,
           ...(enableDanmaku && entry.cid ? { danmaku: {
             url: signed("danmaku", { cid: entry.cid, ...(entry.duration ? { duration: entry.duration } : {}) }),
@@ -1651,11 +1666,11 @@ const actions = {
     items = items.filter(up => up.mid !== mid);
     if (entry) items.unshift(entry);
     kvSet("subs:v1", items);
-    return { subscribed, count: items.length, items };
+    return { subscribed, count: items.length, items: items.map(withAvatarThumbnail) };
   },
 
   async listSubscriptions() {
-    return { items: subscriptions() };
+    return { items: subscriptions().map(withAvatarThumbnail) };
   },
 
   async removeFromToview(payload = {}) {

@@ -355,10 +355,8 @@ export function register(ctx) {
   const auth = ref(null);
   const authRevision = ref(0);
   const homeLists = { toview: [], updates: [], more: [] };
-  const countFormatter = new Intl.NumberFormat(t("numberLocale") === "en" ? "en" : "zh-CN", {
-    notation: "compact",
-    maximumFractionDigits: 1,
-  });
+  const countFormatters = new Map();
+  const scrollFrameCleanups = new Set();
   let settings = {};
   let updatesCursors = new Map();
   let subscriptionsRequest;
@@ -479,7 +477,7 @@ export function register(ctx) {
         if (showQr.value) {
           return h("div", { class: "ylb-qr-dialog" }, [
             h("div", { class: "ylb-qr-frame" }, code.value
-              ? h("img", { class: "ylb-qr-image", src: code.value.qrSvgDataUrl, alt: t("qrImage") })
+              ? h("img", { class: "ylb-qr-image", src: code.value.qrSvgDataUrl, decoding: "async", alt: t("qrImage") })
               : phase.value === "qrLoading" ? h(Loading) : null),
             h("div", { class: "ylb-qr-status", role: "status" }, t(phase.value)),
             h("div", { class: "ylb-qr-actions" }, [
@@ -497,7 +495,7 @@ export function register(ctx) {
         return h("div", { class: "ylb-qr-dialog" }, [
           h("div", { class: "ylb-qr-account" }, [
             face
-              ? h("img", { class: "ylb-up-avatar", src: face, referrerpolicy: "no-referrer", alt: "" })
+              ? h("img", { class: "ylb-up-avatar", src: face, decoding: "async", referrerpolicy: "no-referrer", alt: "" })
               : h("span", { class: "ylb-up-avatar", "aria-hidden": "true" }, Array.from(name)[0]),
             h("div", { class: "ylb-up-info" }, [
               h("strong", { class: "ylb-up-name" }, name),
@@ -555,7 +553,11 @@ export function register(ctx) {
   function formatCount(value) {
     const count = Number(value);
     if (value == null || value === "" || !Number.isFinite(count) || count < 0) return "";
-    return countFormatter.format(count);
+    const locale = t("numberLocale") === "en" ? "en" : "zh-CN";
+    if (!countFormatters.has(locale)) {
+      countFormatters.set(locale, new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }));
+    }
+    return countFormatters.get(locale).format(count);
   }
 
   function progressText(position, duration, completed) {
@@ -796,7 +798,7 @@ export function register(ctx) {
         const collection = info.value?.collection;
         return h("div", { class: "ylb-dialog" }, [
           h("div", { class: "ylb-video-banner" }, [
-            cover ? h("img", { class: "ylb-video-thumb", src: cover, referrerpolicy: "no-referrer", alt: "" }) : null,
+            cover ? h("img", { class: "ylb-video-thumb", src: cover, decoding: "async", referrerpolicy: "no-referrer", alt: "" }) : null,
             h("div", { class: "ylb-video-info" }, [
               h("div", { class: "ylb-video-title" }, current.title),
               h("div", { class: "ylb-video-owner" }, [
@@ -1008,7 +1010,7 @@ export function register(ctx) {
     return h("div", { class: "ylb-up-card", key: up.mid }, [
       h("button", { type: "button", class: "ylb-up-profile", onClick: () => open(up) }, [
         avatar
-          ? h("img", { class: "ylb-up-avatar", src: avatar, referrerpolicy: "no-referrer", alt: "" })
+          ? h("img", { class: "ylb-up-avatar", src: avatar, decoding: "async", loading: "lazy", referrerpolicy: "no-referrer", alt: "" })
           : h("span", { class: "ylb-up-avatar", "aria-hidden": "true" }, up.name?.slice(0, 1)),
         h("span", { class: "ylb-up-info" }, [
           h("span", { class: "ylb-up-name" }, up.name),
@@ -1039,6 +1041,7 @@ export function register(ctx) {
       let debounceTimer;
       let scrollParent;
       let scrollTarget;
+      let scrollFrame;
       let scrollObserver;
       let pageObserver;
       let stackPage;
@@ -1053,7 +1056,7 @@ export function register(ctx) {
       const hidden = () => Boolean(stackPage && (
         stackPage.classList.contains("rs-page-hidden") || stackPage.getAttribute("aria-hidden") === "true"
       ));
-      const canUsePage = () => mounted && active && !hidden();
+      const canUsePage = () => mounted && active && !disposed && !hidden();
 
       function scrollToTop() {
         if (scrollParent) scrollParent.scrollTop = 0;
@@ -1084,8 +1087,24 @@ export function register(ctx) {
         void loadFeed(true);
       }
 
+      function checkScrollPosition() {
+        scrollFrame = undefined;
+        if (canUsePage() && nearBottom()) maybeLoadMore();
+      }
+
       function onScroll() {
-        if (nearBottom()) maybeLoadMore();
+        if (scrollFrame != null || !canUsePage()) return;
+        if (typeof window.requestAnimationFrame === "function") {
+          scrollFrame = window.requestAnimationFrame(checkScrollPosition);
+        } else {
+          checkScrollPosition();
+        }
+      }
+
+      function cancelScrollFrame() {
+        if (scrollFrame == null) return;
+        globalThis.window?.cancelAnimationFrame?.(scrollFrame);
+        scrollFrame = undefined;
       }
 
       async function loadFeed(append = false, clear = false) {
@@ -1272,6 +1291,7 @@ export function register(ctx) {
           scrollParent = findScrollParent(root.value);
           scrollTarget = scrollParent ?? window;
           scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+          scrollFrameCleanups.add(cancelScrollFrame);
           setupScrollObserver();
           stackPage = root.value.closest(".rs-page");
           if (stackPage && typeof MutationObserver !== "undefined") {
@@ -1280,6 +1300,7 @@ export function register(ctx) {
               const nowHidden = hidden();
               const returning = wasHidden && !nowHidden;
               wasHidden = nowHidden;
+              if (nowHidden) cancelScrollFrame();
               if (returning) void checkOnOpen();
             });
             pageObserver.observe(stackPage, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
@@ -1293,11 +1314,14 @@ export function register(ctx) {
       });
       onDeactivated(() => {
         active = false;
+        cancelScrollFrame();
       });
       onBeforeUnmount(() => {
         mounted = false;
         requestSeq += 1;
         stopDebounce();
+        cancelScrollFrame();
+        scrollFrameCleanups.delete(cancelScrollFrame);
         scrollTarget?.removeEventListener("scroll", onScroll);
         scrollObserver?.disconnect();
         pageObserver?.disconnect();
@@ -1530,6 +1554,8 @@ export function register(ctx) {
     ],
     dispose() {
       disposed = true;
+      for (const cancel of scrollFrameCleanups) cancel();
+      scrollFrameCleanups.clear();
       qrDialog?.close();
       cachedPageSnapshot = null;
       disposeTranslations();

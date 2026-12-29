@@ -341,7 +341,7 @@ test("manifest and public modules match the v2 contract", () => {
   const sb = createSandbox();
   assert.equal(manifest.apiVersion, "2.0");
   assert.equal(manifest.id, "lzc-movie-bilibili");
-  assert.equal(manifest.version, "1.0.3");
+  assert.equal(manifest.version, "1.0.4");
   assert.equal(manifest.minAppVersion, "1.0.8");
   assert.deepEqual(manifest.permissions, ["network", "storage"]);
   assert.deepEqual(manifest.runtime, { backend: "backend.js", frontend: { entry: "frontend.mjs", style: "style.css" } });
@@ -355,6 +355,60 @@ test("manifest and public modules match the v2 contract", () => {
     key: "enableDanmaku", label: "播放时加载 B站弹幕", type: "boolean", default: true, frontendReadable: true,
     description: "开启后播放 B站视频时自动加载视频弹幕，需懒猫影视支持自定义流弹幕透传",
   });
+});
+
+test("B站 covers and avatars use CDN thumbnails while preserving existing variants and other images", async () => {
+  const archive = "https://i0.hdslb.com/bfs/archive/";
+  const face = "https://i1.hdslb.com/bfs/face/up.jpg";
+  const faceThumbnail = face + "@128w_128h_1c.webp";
+  const collection = "https://i2.hdslb.com/bfs/ugc/season.png";
+  const cases = [
+    ["//i0.hdslb.com/bfs/archive/video.jpg?x=a@b#cover", archive + "video.jpg@640w_360h_1c.webp?x=a@b#cover"],
+    ...[archive + "small.jpg@320w_180h.webp", archive + "motion.GIF?x=1", archive + "vector.svg#image",
+      "https://i0.hdslb.com.example/bfs/archive/cover.jpg", "https://images.example.net/cover.jpg"]
+      .map(url => [url, url]),
+  ];
+  const owner = { mid: MOCK_MID, name: "测试 UP", face: face.replace("https:", "http:") };
+  const raw = {
+    aid: 10, cid: 101, bvid: MOCK_VIDEO, owner, title: "测试视频", pic: cases[0][0],
+    pages: [{ cid: 101, page: 1, part: "第一集", cover: cases[1][0] }],
+    ugc_season: { id: 4, title: "合集", cover: collection, sections: [{ episodes: [
+      { bvid: "BV1TESTTEST2", cid: 103, title: "续集", arc: { pic: archive + "next.jpg" } },
+    ] }] },
+  };
+  const fallback = fixture();
+  const sb = createSandbox({ transport: (input, init) => {
+    const { pathname } = new URL(input);
+    if (pathname === "/x/web-interface/view") return Response.json({ code: 0, data: raw });
+    if (pathname === "/x/web-interface/popular") {
+      return Response.json({ code: 0, data: { list: cases.map(([pic]) => ({ ...raw, pic })) } });
+    }
+    return fallback(input, init);
+  } });
+  const feed = await sb.action("listFeed", { tab: "popular" });
+  assert.deepEqual(feed.items.map(item => item.cover), cases.map(([, expected]) => expected));
+  assert.ok(feed.items.every(item => item.ownerFace === faceThumbnail));
+
+  const otherFaces = [faceThumbnail, face.replace(".jpg", ".gif"), face.replace(".jpg", ".svg"), archive + "other.jpg"];
+  sb.kv.set("subs:v1", { value: [face, ...otherFaces].map((face, index) => ({ mid: String(42 + index), face })), expires: Infinity });
+  const subscriptions = await sb.action("listSubscriptions");
+  assert.deepEqual(subscriptions.items.map(up => up.face), [faceThumbnail, ...otherFaces]);
+
+  const detail = await sb.action("inspectVideo", { bvid: MOCK_VIDEO });
+  status("inspectVideo", detail);
+  assert.equal(detail.cover, cases[0][1]);
+  assert.equal(detail.owner.face, faceThumbnail);
+  assert.equal(detail.parts[0].cover, cases[1][1]);
+  assert.equal(detail.collection.cover, collection + "@640w_360h_1c.webp");
+  assert.equal(detail.collection.episodes[0].cover, archive + "next.jpg@640w_360h_1c.webp");
+
+  const play = await sb.action("preparePlay", { bvid: MOCK_VIDEO, mode: "mp4", playlist: [
+    { bvid: "BV1TESTTEST2", cover: archive + "next.jpg" },
+    { bvid: "BV1TESTTEST3", cover: "/local.jpg" },
+  ] });
+  status("preparePlay", play);
+  assert.deepEqual(play.items.map(item => item.logo), [detail.collection.episodes[0].cover, detail.cover, detail.parts[0].cover]);
+  assert.ok(play.items.every(item => new URL(item.logo).protocol === "https:"));
 });
 
 test("sandbox danmaku decodes Protobuf, filters and sorts comments, and serves the cached JSON", async () => {

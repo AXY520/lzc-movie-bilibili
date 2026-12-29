@@ -219,6 +219,8 @@
 
 .ylb-up-card {
   display: flex;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
@@ -358,6 +360,13 @@
 .ylb-video-card {
   position: relative;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 200px;
+}
+
+.ylb-video-card:focus-within,
+.ylb-up-card:focus-within {
+  content-visibility: visible;
 }
 
 .ylb-video-card-badged > :first-child > :first-child > span:first-of-type {

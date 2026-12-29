@@ -2,7 +2,7 @@
   "apiVersion": "2.0",
   "id": "lzc-movie-bilibili",
   "name": "B站订阅",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.0.8",
   "author": "AXY520",
   "description": "订阅与浏览 B站 UP 主更新、稍后再看、收藏夹与热门视频，支持 BV/链接直达、多P合集连播、断点续播与 1080P60/4K 高画质原生播放",

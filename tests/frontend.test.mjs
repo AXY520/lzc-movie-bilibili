@@ -179,6 +179,7 @@ function host(t, { settings = {}, lang = "zh", actions = {} } = {}) {
   return {
     result, calls, playback, dialogs, errors, successes, prefs, translations,
     get settingsReads() { return settingsReads; },
+    setLanguage(value) { lang = value; },
     requests(action) { return calls.filter((call) => call.action === action).map((call) => call.payload); },
   };
 }
@@ -300,6 +301,29 @@ test("zero-build ESM contribution and bilingual manifest settings", (t) => {
   }
 });
 
+test("video and creator cards defer offscreen rendering without containing focus outlines", () => {
+  for (const card of ["ylb-video-card", "ylb-up-card"]) {
+    const rule = css.match(new RegExp(`\\.${card}\\s*\\{([^}]+)\\}`))?.[1] ?? "";
+    assert.match(rule, /content-visibility:\s*auto;/);
+    assert.match(rule, /contain-intrinsic-size:\s*auto \d+px;/);
+  }
+  assert.match(css, /\.ylb-video-card:focus-within,\s*\.ylb-up-card:focus-within\s*\{\s*content-visibility:\s*visible;/);
+});
+
+test("compact view counts follow the current language after registration", async (t) => {
+  const extension = host(t);
+  const page = mountPage(t, extension, useDom(t));
+  await page.mounted;
+  const card = component(page.render(), "YlbVideoCard");
+  const { render } = setup(card.type, card.props);
+  const meta = () => component(render(), "TileCard").props.meta;
+  assert.equal(meta(), "12:35 · 12.3万");
+  extension.setLanguage("en");
+  assert.equal(meta(), "12:35 · 123.4K");
+  extension.setLanguage("zh");
+  assert.equal(meta(), "12:35 · 12.3万");
+});
+
 test("the sole account action opens a QR code and success closes the dialog and reloads the current list", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   let account = signedOut;
@@ -326,6 +350,7 @@ test("the sole account action opens a QR code and success closes the dialog and 
   const image = byClass(render(), "ylb-qr-image");
   assert.equal(image.props.src, qrSvg);
   assert.equal(image.props.alt, "B站登录二维码");
+  assert.equal(image.props.decoding, "async");
   const nextPoll = async () => {
     t.mock.timers.tick(2000);
     await waitForRender();
@@ -402,6 +427,7 @@ test("QR account card falls back to UID when unnamed and allows refreshing an ex
   const render = await mountDialog(t, entry);
   assert.match(text(render()), /QR Login/);
   assert.match(text(render()), /Sign out/);
+  assert.equal(byClass(render(), "ylb-up-avatar").props.decoding, "async");
   await dialogButton(render(), "Scan again to switch accounts").props.onClick();
   t.mock.timers.tick(2000);
   await waitForRender();
@@ -557,7 +583,10 @@ test("search debounces for 280ms, Enter submits at once, and matching creators c
 
   const ups = byClass(page.render(), "ylb-matched-ups");
   assert.match(text(ups), /星球相机.*12\.3万 粉丝.*天文视频/);
-  assert.equal(byClass(ups, "ylb-up-avatar").props.src, "https://img.example/42");
+  const avatar = byClass(ups, "ylb-up-avatar");
+  assert.equal(avatar.props.src, "https://img.example/42");
+  assert.equal(avatar.props.decoding, "async");
+  assert.equal(avatar.props.loading, "lazy");
   let stopped = false;
   await button(ups, "订阅").props.onClick({ stopPropagation: () => { stopped = true; } });
   assert.equal(stopped, true);
@@ -663,6 +692,85 @@ test("underfilled viewports automatically load at most two extra pages", async (
   dom.observers.at(-1).callback([{ isIntersecting: true }]);
   await waitForRender();
   assert.deepEqual(extension.requests("listFeed").map(({ page }) => page), [1, 2, 3]);
+});
+
+test("scroll coalesces layout reads by frame and cancels pending work when the page closes or hides", async (t) => {
+  const dom = useDom(t);
+  const frames = new Map();
+  const cancellations = [];
+  let nextFrame = 0;
+  window.requestAnimationFrame = (callback) => {
+    const id = nextFrame++;
+    frames.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => {
+    cancellations.push(id);
+    frames.delete(id);
+  };
+  function flushFrame() {
+    assert.equal(frames.size, 1);
+    const [[id, callback]] = frames;
+    frames.delete(id);
+    callback();
+  }
+
+  let layoutReads = 0;
+  const { scrollHeight } = dom.scroller;
+  Object.defineProperty(dom.scroller, "scrollHeight", {
+    get() { layoutReads++; return scrollHeight; },
+  });
+  const extension = host(t, { actions: {
+    listFeed: ({ page }) => feed({ items: [video(page)], hasMore: true }),
+  } });
+  const page = mountPage(t, extension, dom);
+  await page.mounted;
+  const scroll = dom.listeners.get("scroll").fn;
+  layoutReads = 0;
+  scroll();
+  scroll();
+  scroll();
+  assert.deepEqual([...frames.keys()], [0]);
+  assert.equal(layoutReads, 0);
+  flushFrame();
+  assert.equal(layoutReads, 1);
+  assert.equal(extension.requests("listFeed").length, 1);
+
+  scroll();
+  dom.scroller.scrollTop = 1800;
+  scroll();
+  flushFrame();
+  await waitForRender();
+  assert.deepEqual(extension.requests("listFeed").map(query => query.page), [1, 2]);
+
+  scroll();
+  page.deactivated[0]();
+  scroll();
+  assert.equal(frames.size, 0);
+  await page.activated[0]();
+
+  scroll();
+  dom.stack.ariaHidden = true;
+  dom.mutations[0].callback();
+  scroll();
+  assert.equal(frames.size, 0);
+  dom.stack.ariaHidden = false;
+  dom.mutations[0].callback();
+
+  scroll();
+  page.unmount();
+  assert.equal(dom.listeners.has("scroll"), false);
+  assert.equal(frames.size, 0);
+
+  const reopened = mountPage(t, extension, dom);
+  await reopened.mounted;
+  const scrollAgain = dom.listeners.get("scroll").fn;
+  scrollAgain();
+  extension.result.dispose();
+  scrollAgain();
+  assert.deepEqual(cancellations, [2, 3, 4, 5]);
+  assert.equal(frames.size, 0);
+  assert.equal(extension.requests("listFeed").length, 2);
 });
 
 test("direct playback passes absolute stream and danmaku URLs, resumes, and updates progress", async (t) => {
@@ -834,7 +942,9 @@ test("the video details dialog shows and plays parts and collection episodes wit
   assert.deepEqual(extension.requests("inspectVideo"), [{ bvid: main.bvid, aid: main.aid, cid: main.cid }]);
   const tree = dialogInstance.render();
   assert.match(text(tree), /望远镜拍摄记录.*多 P 选集.*第一集.*第二集.*星空教程.*番外篇/);
-  assert.equal(byClass(tree, "ylb-video-thumb").props.src, "https://img.example/1");
+  const thumbnail = byClass(tree, "ylb-video-thumb");
+  assert.equal(thumbnail.props.src, "https://img.example/1");
+  assert.equal(thumbnail.props.decoding, "async");
   await button(tree, "订阅").props.onClick(clickEvent());
   assert.equal(extension.requests("toggleSubscription").length, 1);
   const [mode, quality] = nodes(tree).filter((node) => node.type?.name === "Select");
