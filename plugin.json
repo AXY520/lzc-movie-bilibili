@@ -2,7 +2,7 @@
   "apiVersion": "2.0",
   "id": "lzc-movie-bilibili",
   "name": "B站订阅",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minAppVersion": "1.0.8",
   "author": "AXY520",
   "description": "订阅与浏览 B站 UP 主更新、稍后再看、收藏夹与热门视频，支持 BV/链接直达、多P合集连播、断点续播与 1080P60/4K 高画质原生播放",
@@ -26,8 +26,8 @@
   },
   "uninstall": {
     "dataDescription": {
-      "zh": "本地订阅的 UP 主列表、播放续播进度与 B站登录 Cookie",
-      "en": "Subscribed Bilibili creators, resume progress, and Bilibili login Cookie"
+      "zh": "本地订阅的 UP 主列表、播放续播进度与 B站扫码登录态",
+      "en": "Subscribed Bilibili creators, resume progress, and Bilibili QR login session"
     }
   },
   "settings": [
@@ -65,7 +65,7 @@
       "type": "select",
       "default": "120",
       "frontendReadable": true,
-      "description": "实际清晰度取决于视频片源与 B站账号权限（未登录最高 720P，登录 Cookie 最高 1080P，大会员最高 4K/1080P60）",
+      "description": "实际清晰度取决于视频片源与 B站账号权限（未登录最高 720P，登录后最高 1080P，大会员最高 4K/1080P60）",
       "options": [
         { "label": "4K 超清 (2160P)", "value": "120" },
         { "label": "1080P60 高帧率", "value": "116" },
@@ -109,7 +109,7 @@
       "type": "boolean",
       "default": true,
       "frontendReadable": true,
-      "description": "配置 B站 Cookie 后，将本插件的观看进度同步回 B站官方历史记录"
+      "description": "扫码登录 B站后，将本插件的观看进度同步回 B站官方历史记录"
     },
     {
       "key": "refreshOnOpen",
@@ -118,14 +118,6 @@
       "default": true,
       "frontendReadable": true,
       "description": "开启后每次打开或切回「B站订阅」页面自动刷新最新视频列表；关闭则保留上次列表，仅手动点击刷新时更新"
-    },
-    {
-      "key": "bilibiliCookie",
-      "label": "B站登录 Cookie",
-      "type": "password",
-      "secret": true,
-      "placeholder": "可选，粘贴完整 Cookie（含 SESSDATA、bili_jct、DedeUserID）",
-      "description": "保存在插件密钥存储中。登录后可同步动态、稍后再看、收藏夹和播放历史，并按账号权限解锁更高清晰度。也可留空并在 B站订阅页面右上角扫码登录"
     }
   ]
 }

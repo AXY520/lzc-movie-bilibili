@@ -4,8 +4,6 @@ const TRANSLATIONS = {
   zh: {
     "manifest.name": "B站订阅",
     "manifest.description": "浏览 B站动态、UP 主投稿、稍后再看、收藏夹和热门视频，支持多 P 合集连播、断点续播和高画质原生播放",
-    "settings.bilibiliCookie.label": "B站登录 Cookie",
-    "settings.bilibiliCookie.description": "用于读取账号数据和同步播放历史，也可在 B站订阅页面右上角扫码登录",
     "settings.defaultTab.label": "默认频道",
     "settings.defaultTab.description": "首次进入 B站订阅时默认选中的频道",
     "settings.streamMode.label": "流模式",
@@ -19,7 +17,7 @@ const TRANSLATIONS = {
     "settings.refreshOnOpen.label": "每次打开自动刷新",
     "settings.refreshOnOpen.description": "进入或切回 B站订阅时自动刷新当前列表",
     "settings.syncBiliHistory.label": "同步 B站播放历史",
-    "settings.syncBiliHistory.description": "使用已配置的 B站账号同步播放进度",
+    "settings.syncBiliHistory.description": "扫码登录 B站后同步播放进度",
     "settings.showHomeSection.label": "在影视首页展示 B站栏目",
     "settings.showHomeSection.description": "在懒猫影视首页显示「B站更新」与「稍后再看」",
     dynamic: "动态更新",
@@ -72,8 +70,6 @@ const TRANSLATIONS = {
     biliLoggedIn: "B站已登录",
     uid: "UID {{mid}}",
     sourceQr: "扫码登录",
-    sourceSettings: "插件设置 Cookie",
-    settingsCookieHint: "当前使用插件设置中的 Cookie，如需清除请前往插件设置",
     qrSwitchAccount: "重新扫码换号",
     qrBackToAccount: "返回账号",
     qrLogout: "退出登录",
@@ -100,8 +96,6 @@ const TRANSLATIONS = {
   en: {
     "manifest.name": "Bilibili Subscriptions",
     "manifest.description": "Browse Bilibili updates, creators, Watch Later, favorites, and popular videos. Play multi-part videos and collections in high quality, and resume where you left off.",
-    "settings.bilibiliCookie.label": "Bilibili Cookie",
-    "settings.bilibiliCookie.description": "Access account data and sync playback history. You can also use QR Login in the Bilibili Subscriptions page header.",
     "settings.defaultTab.label": "Default channel",
     "settings.defaultTab.description": "The channel selected when first opening Bilibili Subscriptions",
     "settings.streamMode.label": "Stream mode",
@@ -115,7 +109,7 @@ const TRANSLATIONS = {
     "settings.refreshOnOpen.label": "Refresh on open",
     "settings.refreshOnOpen.description": "Refresh the current list when opening or returning to Bilibili Subscriptions",
     "settings.syncBiliHistory.label": "Sync Bilibili watch history",
-    "settings.syncBiliHistory.description": "Sync playback progress to the configured Bilibili account",
+    "settings.syncBiliHistory.description": "Sync playback progress after signing in with Bilibili QR Login",
     "settings.showHomeSection.label": "Show Bilibili rows on Home",
     "settings.showHomeSection.description": "Display Bilibili Updates and Watch Later on the LazyCat Movie home screen",
     dynamic: "Updates",
@@ -168,8 +162,6 @@ const TRANSLATIONS = {
     biliLoggedIn: "Signed in to Bilibili",
     uid: "UID {{mid}}",
     sourceQr: "QR Login",
-    sourceSettings: "Plugin settings Cookie",
-    settingsCookieHint: "This account uses the Cookie from plugin settings. To clear it, open plugin settings.",
     qrSwitchAccount: "Scan again to switch accounts",
     qrBackToAccount: "Back to account",
     qrLogout: "Sign out",
@@ -222,9 +214,9 @@ const BACKEND_MESSAGES = {
   "登录 B站后可查看收藏夹": "Sign in to Bilibili to view favorites.",
   "登录 B站可同步动态，当前展示本地订阅更新": "Showing updates from your local subscriptions. Sign in to sync your Bilibili feed.",
   "登录 B站可同步动态，当前展示热门视频": "Showing popular videos. Sign in to sync your Bilibili feed.",
-  "B站 Cookie 已失效；当前展示本地订阅更新": "Your Bilibili Cookie has expired. Showing updates from your local subscriptions.",
-  "B站 Cookie 已失效；当前展示热门视频": "Your Bilibili Cookie has expired. Showing popular videos.",
-  "B站 Cookie 已失效，请重新登录": "Your Bilibili Cookie has expired. Sign in again.",
+  "B站登录已失效；当前展示本地订阅更新": "Your Bilibili session has expired. Showing updates from your local subscriptions.",
+  "B站登录已失效；当前展示热门视频": "Your Bilibili session has expired. Showing popular videos.",
+  "B站登录已失效，请重新扫码登录": "Your Bilibili session has expired. Scan the QR code to sign in again.",
   "部分 UP 主投稿暂时无法获取，请稍后刷新": "Some creator uploads are unavailable. Refresh to try again.",
   "已识别 UP 主主页": "Creator profile found",
   "已识别视频，点击即可播放": "Video found. Select it to play.",
@@ -239,7 +231,7 @@ const BACKEND_MESSAGES = {
   "B站未返回可播放的单文件 MP4": "Bilibili did not provide a playable single-file MP4",
   "B站视频没有可播放的分 P": "This Bilibili video has no playable parts",
   "请输入有效的 UP 主 UID": "Enter a valid creator UID",
-  "请配置含 bili_jct 的 B站 Cookie": "Set a Bilibili Cookie that includes bili_jct",
+  "请先扫码登录 B站": "Sign in to Bilibili with QR Login first",
   "缺少有效的 B站视频 aid": "A valid Bilibili video aid is required",
 };
 
@@ -510,16 +502,13 @@ export function register(ctx) {
             h("div", { class: "ylb-up-info" }, [
               h("strong", { class: "ylb-up-name" }, name),
               uid && uid !== name ? h("span", { class: "ylb-up-meta" }, uid) : null,
-              h("span", { class: "ylb-up-meta" }, t(status.source === "qr" ? "sourceQr" : "sourceSettings")),
+              h("span", { class: "ylb-up-meta" }, t("sourceQr")),
             ]),
           ]),
-          status.source === "settings" ? h("div", { class: "ylb-qr-status" }, t("settingsCookieHint")) : null,
           h("div", { class: "ylb-qr-actions" }, [
             h(Button, { size: "small", disabled: signingOut.value, onClick: generateQr }, () => t("qrSwitchAccount")),
-            status.source === "qr"
-              ? h(Button, { size: "small", variant: "text", disabled: signingOut.value, loading: signingOut.value, onClick: logout },
-                  () => t("qrLogout"))
-              : null,
+            h(Button, { size: "small", variant: "text", disabled: signingOut.value, loading: signingOut.value, onClick: logout },
+              () => t("qrLogout")),
           ]),
         ]);
       };

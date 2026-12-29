@@ -289,7 +289,7 @@ test("zero-build ESM contribution and bilingual manifest settings", (t) => {
   assert.equal(morePage.toolbarActions, undefined);
   assert.deepEqual(Object.keys(translations.zh).sort(), Object.keys(translations.en).sort());
   const settingKeys = [
-    "bilibiliCookie", "defaultTab", "streamMode", "preferredQuality",
+    "defaultTab", "streamMode", "preferredQuality",
     "preferredCodec", "enableDanmaku", "showHomeSection", "syncBiliHistory", "refreshOnOpen",
   ];
   for (const key of settingKeys) {
@@ -385,10 +385,10 @@ test("a QR account can start a replacement, return to the account during a poll,
   assert.ok(byClass(page.render(), "ylb-login-empty"));
 });
 
-test("settings Cookie card explains where to clear it and allows refreshing an expired replacement QR", async (t) => {
+test("QR account card falls back to UID when unnamed and allows refreshing an expired replacement QR", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   let generated = 0;
-  const status = { ...qrAccount, source: "settings", name: "" };
+  const status = { ...qrAccount, name: "" };
   const extension = host(t, { lang: "en", actions: {
     authStatus: () => status,
     bilibiliQrGenerate: () => qr("qr-" + ++generated),
@@ -400,9 +400,8 @@ test("settings Cookie card explains where to clear it and allows refreshing an e
   assert.equal(actions.value[0].dot, "success");
   const entry = extension.dialogs[0];
   const render = await mountDialog(t, entry);
-  assert.match(text(render()), /Plugin settings Cookie/);
-  assert.match(text(render()), /To clear it, open plugin settings/);
-  assert.doesNotMatch(text(render()), /Sign out/);
+  assert.match(text(render()), /QR Login/);
+  assert.match(text(render()), /Sign out/);
   await dialogButton(render(), "Scan again to switch accounts").props.onClick();
   t.mock.timers.tick(2000);
   await waitForRender();
@@ -420,7 +419,7 @@ test("signed-out channels guide users to QR login without adding settings contro
   t.mock.timers.enable({ apis: ["setInterval"] });
   const extension = host(t, { actions: {
     listFeed: ({ tab }) => tab === "dynamic"
-      ? feed({ loggedIn: false, notice: "B站 Cookie 已失效；当前展示热门视频" })
+      ? feed({ loggedIn: false, notice: "B站登录已失效；当前展示热门视频" })
       : feed({ loggedIn: false, items: [] }),
     bilibiliQrGenerate: () => qr(),
   } });

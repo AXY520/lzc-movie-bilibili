@@ -5,7 +5,6 @@ const API = "https://api.bilibili.com";
 const ORIGIN = "https://www.bilibili.com";
 const PASSPORT_QR = "https://passport.bilibili.com/x/passport-login/web/qrcode";
 const AUTH_KEY = "auth:v1";
-const SETTINGS_PROFILE_KEY = "auth:settings-profile:v1";
 const LOGIN_COOKIES = ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"];
 const DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MEDIA_HEADERS = { "User-Agent": DESKTOP_UA, Referer: ORIGIN + "/", Origin: ORIGIN };
@@ -123,9 +122,7 @@ function accountFromCookie(pairs, source, profile = {}) {
 
 function account() {
   const saved = kvGet(AUTH_KEY, null);
-  const qr = cookieParts(saved?.cookie);
-  if (qr.has("SESSDATA")) return accountFromCookie(qr, "qr", saved);
-  return accountFromCookie(cookieParts(setting("bilibiliCookie", "")), "settings");
+  return accountFromCookie(cookieParts(saved?.cookie), "qr", saved || {});
 }
 
 function publicAuth({ loggedIn, source, mid, name, face, updatedAt }) {
@@ -203,19 +200,8 @@ async function accountProfile(acct) {
   return { mid: acct.mid };
 }
 
-async function settingsProfile(acct) {
-  const bytes = new TextEncoder().encode(acct.cookie);
-  const fingerprint = host.crypto.hash("sha256", btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")));
-  const cachedProfile = kvGet(SETTINGS_PROFILE_KEY, null);
-  if (cachedProfile?.fingerprint === fingerprint) return cachedProfile.profile;
-  const profile = await accountProfile(acct);
-  kvSet(SETTINGS_PROFILE_KEY, { fingerprint, profile }, 600);
-  return profile;
-}
-
 async function authStatus() {
-  const acct = account();
-  return publicAuth(acct.source === "settings" ? { ...acct, ...await settingsProfile(acct) } : acct);
+  return publicAuth(account());
 }
 
 function clearFollowingCaches(...mids) {
@@ -1444,7 +1430,7 @@ const actions = {
           if (!acct.loggedIn || (error.code !== -101 && error.code !== -111)) throw error;
           response.loggedIn = false;
           data = await dynamic(page, pageSize, "", { loggedIn: false, cookie: "" }, local);
-          data.notice = "B站 Cookie 已失效；" + (local.length ? "当前展示本地订阅更新" : "当前展示热门视频");
+          data.notice = "B站登录已失效；" + (local.length ? "当前展示本地订阅更新" : "当前展示热门视频");
         }
       }
       Object.assign(response, data);
@@ -1452,7 +1438,7 @@ const actions = {
       response.notice = error?.message || "B站暂不可用，请稍后重试";
       if ([-101, -111].includes(error?.code)) {
         response.loggedIn = false;
-        if (!keyword && ["dynamic", "toview", "favorites"].includes(tab)) response.notice = "B站 Cookie 已失效，请重新登录";
+        if (!keyword && ["dynamic", "toview", "favorites"].includes(tab)) response.notice = "B站登录已失效，请重新扫码登录";
       }
     }
     const subs = subMap(local);
@@ -1675,7 +1661,7 @@ const actions = {
   async removeFromToview(payload = {}) {
     const acct = account();
     const aid = int(payload.aid);
-    if (!acct.csrf || !aid) return { ok: false, notice: !acct.csrf ? "请配置含 bili_jct 的 B站 Cookie" : "缺少有效的 B站视频 aid" };
+    if (!acct.csrf || !aid) return { ok: false, notice: !acct.csrf ? "请先扫码登录 B站" : "缺少有效的 B站视频 aid" };
     try {
       await api("/x/v2/history/toview/del", {}, acct, { aid, csrf: acct.csrf });
       return { ok: true };
@@ -1723,19 +1709,15 @@ const actions = {
     const saved = { cookie: acct.cookie, mid: profile.mid, name: profile.name || "", face: profile.face || "", updatedAt: Date.now() };
     kvSet(AUTH_KEY, saved);
     host.kv.delete(qrKey);
-    clearFollowingCaches(previous.mid, kvGet(SETTINGS_PROFILE_KEY, null)?.profile?.mid, saved.mid);
+    clearFollowingCaches(previous.mid, saved.mid);
     return { status: "success", message: "B站登录成功", auth: publicAuth({ ...acct, ...saved }) };
   },
 
   async logout() {
     const acct = account();
-    const settingsMid = kvGet(SETTINGS_PROFILE_KEY, null)?.profile?.mid;
     host.kv.delete(AUTH_KEY);
-    host.kv.delete(SETTINGS_PROFILE_KEY);
-    clearFollowingCaches(acct.mid, settingsMid, midString(cookieParts(setting("bilibiliCookie", "")).get("DedeUserID")));
-    const auth = await authStatus();
-    clearFollowingCaches(auth.mid);
-    return auth;
+    clearFollowingCaches(acct.mid);
+    return authStatus();
   },
 };
 
