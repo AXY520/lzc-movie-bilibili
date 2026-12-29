@@ -290,7 +290,7 @@ test("zero-build ESM contribution and bilingual manifest settings", (t) => {
   assert.deepEqual(Object.keys(translations.zh).sort(), Object.keys(translations.en).sort());
   const settingKeys = [
     "bilibiliCookie", "defaultTab", "streamMode", "preferredQuality",
-    "preferredCodec", "showHomeSection", "syncBiliHistory", "refreshOnOpen",
+    "preferredCodec", "enableDanmaku", "showHomeSection", "syncBiliHistory", "refreshOnOpen",
   ];
   for (const key of settingKeys) {
     for (const lang of ["zh", "en"]) {
@@ -666,15 +666,23 @@ test("underfilled viewports automatically load at most two extra pages", async (
   assert.deepEqual(extension.requests("listFeed").map(({ page }) => page), [1, 2, 3]);
 });
 
-test("direct playback passes absolute URLs and resume metadata, saves progress, and updates the card", async (t) => {
+test("direct playback passes absolute stream and danmaku URLs, resumes, and updates progress", async (t) => {
   const dom = useDom(t);
   const main = { ...video(1), tag: "科技" };
   const extension = host(t, { actions: {
     listFeed: () => feed({ items: [main] }),
     preparePlay: () => ({ ok: true, items: [
       { id: "foreign", url: "file:///stream" },
-      { ...main, id: "first", url: "/plugins/bili/stream?signed=1", logo: "//img.example/first", headers: { Referer: "test-only" }, startTime: 20 },
-      { ...video(2), id: "second", url: "https://movie.example/plugins/bili/next", logo: "/assets/cover", startTime: 12 },
+      {
+        ...main, id: "first", url: "/plugins/bili/stream?signed=1", logo: "//img.example/first",
+        headers: { Referer: "test-only" }, startTime: 20,
+        danmaku: { url: "/plugins/bili/danmaku/danmaku.json?cid=1&sig=abc", format: "dandanplay", headers: { Referer: "test-only" } },
+      },
+      {
+        ...video(2), id: "second", url: "https://movie.example/plugins/bili/next", logo: "/assets/cover",
+        startTime: 12, danmaku: { url: "https://movie.example/plugins/bili/danmaku/danmaku.json?cid=2&sig=def" },
+      },
+      { ...video(3), id: "third", url: "/plugins/bili/third", danmaku: { url: "file:///danmaku.json" } },
     ], startIndex: 2 }),
   } });
   const page = mountPage(t, extension, dom);
@@ -696,8 +704,17 @@ test("direct playback passes absolute URLs and resume metadata, saves progress, 
   const [request] = extension.playback;
   assert.equal(request.startIndex, 1);
   assert.deepEqual(request.items, [
-    { id: "first", title: main.title, url: "https://movie.example/plugins/bili/stream?signed=1", logo: "https://img.example/first", startTime: 20, duration: main.duration, isLive: false },
-    { id: "second", title: video(2).title, url: "https://movie.example/plugins/bili/next", logo: "https://movie.example/assets/cover", startTime: 12, duration: video(2).duration, isLive: false },
+    {
+      id: "first", title: main.title, url: "https://movie.example/plugins/bili/stream?signed=1", logo: "https://img.example/first",
+      startTime: 20, duration: main.duration, isLive: false,
+      danmaku: { url: "https://movie.example/plugins/bili/danmaku/danmaku.json?cid=1&sig=abc", format: "dandanplay" },
+    },
+    {
+      id: "second", title: video(2).title, url: "https://movie.example/plugins/bili/next", logo: "https://movie.example/assets/cover",
+      startTime: 12, duration: video(2).duration, isLive: false,
+      danmaku: { url: "https://movie.example/plugins/bili/danmaku/danmaku.json?cid=2&sig=def", format: "dandanplay" },
+    },
+    { id: "third", title: video(3).title, url: "https://movie.example/plugins/bili/third", startTime: undefined, duration: video(3).duration, isLive: false },
   ]);
   await request.onProgress({ itemId: "first", positionSec: 45, durationSec: 100, trigger: "episode-switch" });
   assert.deepEqual(extension.requests("reportProgress"), [{

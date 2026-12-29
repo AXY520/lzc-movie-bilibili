@@ -2,7 +2,7 @@
   "apiVersion": "2.0",
   "id": "lzc-movie-bilibili",
   "name": "B站订阅",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minAppVersion": "1.0.8",
   "author": "AXY520",
   "description": "订阅与浏览 B站 UP 主更新、稍后再看、收藏夹与热门视频，支持 BV/链接直达、多P合集连播、断点续播与 1080P60/4K 高画质原生播放",
@@ -20,7 +20,8 @@
       { "route": "stream", "auth": "signed" },
       { "route": "master", "auth": "signed" },
       { "route": "media", "auth": "signed" },
-      { "route": "seg", "auth": "signed" }
+      { "route": "seg", "auth": "signed" },
+      { "route": "danmaku", "auth": "signed" }
     ]
   },
   "uninstall": {
@@ -85,6 +86,14 @@
         { "label": "H.264 / AVC（兼容性最佳）", "value": "avc" },
         { "label": "H.265 / HEVC（高压缩比）", "value": "hevc" }
       ]
+    },
+    {
+      "key": "enableDanmaku",
+      "label": "播放时加载 B站弹幕",
+      "type": "boolean",
+      "default": true,
+      "frontendReadable": true,
+      "description": "开启后播放 B站视频时自动加载视频弹幕，需懒猫影视支持自定义流弹幕透传"
     },
     {
       "key": "showHomeSection",

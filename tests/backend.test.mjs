@@ -8,10 +8,14 @@ const source = readFileSync(new URL("../backend.js", import.meta.url), "utf8");
 const manifest = JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
 const LIVE_VIDEO = "BV1R81fzdEmb";
 const LIVE_MID = "34842921";
+const LIVE_DANMAKU_VIDEO = "BV16J1fzYEg1";
 const MOCK_VIDEO = "BV1TESTTEST1";
 const MOCK_MID = "42";
+const DANMAKU_PATH = "/x/v2/dm/web/seg.so";
+const JSON_CONTENT_TYPE = "application/json; charset=utf-8";
 
-function createSandbox({ settings = {}, transport = fetch, cookieHeaders = true } = {}) {
+function createSandbox({ settings = {}, transport = fetch, cookieHeaders = true,
+  base64Field = "valueBase64", failCachePut = false } = {}) {
   const kv = new Map();
   const cache = new Map();
   const requests = [];
@@ -59,26 +63,41 @@ function createSandbox({ settings = {}, transport = fetch, cookieHeaders = true 
     },
     cache: {
       async fetchToCache({ key, url, headers, ttlSec, timeoutMs, maxBytes }) {
-        assert.match(headers.Range, /^bytes=\d+-\d+$/);
-        assert.equal(ttlSec, 3600);
+        const danmaku = new URL(url).pathname === DANMAKU_PATH;
+        if (danmaku) {
+          assert.equal(headers.Range, undefined);
+          assert.equal(headers["Accept-Encoding"], "identity");
+          assert.equal(ttlSec, 1800);
+        } else {
+          assert.match(headers.Range, /^bytes=\d+-\d+$/);
+          assert.equal(ttlSec, 3600);
+        }
         assert.equal(headers.Referer, "https://www.bilibili.com/");
         assert.ok(!headers.Cookie);
         const response = await send(url, { headers, timeoutMs });
-        ranges.push({ url, range: headers.Range, status: response.status });
-        if (response.status !== 206) {
+        if (!danmaku) ranges.push({ url, range: headers.Range, status: response.status });
+        if (response.status !== (danmaku ? 200 : 206)) {
           await response.body?.cancel();
           return { status: response.status };
         }
         const bytes = Buffer.from(await response.arrayBuffer());
         assert.ok(bytes.length <= maxBytes);
         cache.set(key, { bytes, expires: now + ttlSec * 1000 });
+        if (danmaku) return { ok: true, size: bytes.length };
         return { status: response.status, size: bytes.length };
       },
       get(key, opts) {
-        assert.equal(opts?.encoding, "base64");
+        const utf8 = /^dm:v1:/.test(key);
+        assert.equal(opts?.encoding, utf8 ? "utf8" : "base64");
         const entry = cache.get(key);
         if (!entry || entry.expires <= now) return { found: false };
-        return { found: true, valueBase64: entry.bytes.toString("base64") };
+        if (utf8) return { found: true, value: entry.bytes.toString("utf8"), contentType: entry.contentType };
+        return { found: true, [base64Field]: entry.bytes.toString("base64") };
+      },
+      put(key, value, { ttlSec, contentType }) {
+        if (failCachePut) throw new Error("Cache write failed");
+        cache.set(key, { bytes: Buffer.from(value, "utf8"), expires: now + ttlSec * 1000, contentType });
+        return { ok: true };
       },
     },
     crypto: {
@@ -116,7 +135,7 @@ function createSandbox({ settings = {}, transport = fetch, cookieHeaders = true 
   }
 
   return {
-    settings, requests, batches, ranges, signedUrls, kv, cache,
+    settings, requests, batches, ranges, signedUrls, kv, cache, signUrl: host.serve.signUrl,
     advance(ms) { now += ms; },
     action: async (name, payload) => structuredClone(await load().actions[name](payload)),
     serve: async (url, extra) => {
@@ -193,12 +212,41 @@ function sidx(version, firstOffset) {
   return bytes;
 }
 
-function fixture({ failInitialIndex = false, failSubmissions = false, course = false } = {}) {
+function protoVarint(value) {
+  let remaining = BigInt(value);
+  const bytes = [];
+  while (remaining >= 128n) {
+    bytes.push(Number(remaining & 127n) | 128);
+    remaining >>= 7n;
+  }
+  return Buffer.from([...bytes, Number(remaining)]);
+}
+
+function protoBytes(field, bytes) {
+  return Buffer.concat([protoVarint(field * 8 + 2), protoVarint(bytes.length), bytes]);
+}
+
+function danmakuElement({ id = 0, progress, mode = 1, color = 16777215, midHash = "", content }) {
+  const fields = [[1, id], [2, progress], [3, mode], [4, 25], [5, color], [8, 1700000000], [9, 10]];
+  return protoBytes(1, Buffer.concat([
+    ...fields.flatMap(([field, value]) => [protoVarint(field * 8), protoVarint(value)]),
+    protoBytes(6, Buffer.from(midHash)), protoBytes(7, Buffer.from(content)),
+    protoBytes(12, Buffer.from("unknown")),
+    Buffer.from([13 * 8 + 1]), Buffer.alloc(8), Buffer.from([14 * 8 + 5]), Buffer.alloc(4),
+  ]));
+}
+
+function danmakuUrl(sb, params) {
+  return sb.signUrl("danmaku", params, { pathSuffix: "danmaku.json", ttlSec: 7200 });
+}
+
+function fixture({ failInitialIndex = false, failSubmissions = false, course = false, singlePart = false } = {}) {
   const owner = { mid: MOCK_MID, name: "测试 UP", face: "//i.example.net/avatar.jpg" };
   const raw = {
     aid: 10, cid: 101, bvid: MOCK_VIDEO, owner, title: "测试视频", pic: "http://i.example.net/video.jpg", duration: 240,
     pubdate: 41, pages: [{ cid: 101, page: 1, part: "第一集", duration: 120 }, { cid: 102, page: 2, part: "第二集", duration: 120 }],
   };
+  if (singlePart) raw.pages.pop();
   const bytes0 = sidx(0, 7);
   const bytes1 = sidx(1, 2 ** 32 + 3);
   const dashTrack = (id, codecs, name, length, dimensions) => ({
@@ -293,11 +341,11 @@ test("manifest and public modules match the v2 contract", () => {
   const sb = createSandbox();
   assert.equal(manifest.apiVersion, "2.0");
   assert.equal(manifest.id, "lzc-movie-bilibili");
-  assert.equal(manifest.version, "1.0.1");
+  assert.equal(manifest.version, "1.0.2");
   assert.equal(manifest.minAppVersion, "1.0.8");
   assert.deepEqual(manifest.permissions, ["network", "storage"]);
   assert.deepEqual(manifest.runtime, { backend: "backend.js", frontend: { entry: "frontend.mjs", style: "style.css" } });
-  assert.deepEqual(sb.routes(), ["stream", "master", "media", "seg"]);
+  assert.deepEqual(sb.routes(), ["stream", "master", "media", "seg", "danmaku"]);
   assert.deepEqual(manifest.contributes.serve, sb.routes().map(route => ({ route, auth: "signed" })));
   assert.deepEqual(sb.actions(), ["listFeed", "searchVideos", "homeVideos", "inspectVideo", "preparePlay", "reportProgress",
     "toggleSubscription", "listSubscriptions", "removeFromToview", "authStatus", "bilibiliQrGenerate", "bilibiliQrPoll", "logout"]);
@@ -305,6 +353,118 @@ test("manifest and public modules match the v2 contract", () => {
   assert.equal(secret.secret, true);
   assert.equal(secret.type, "password");
   assert.ok(manifest.settings.every(item => !(item.secret && item.frontendReadable)));
+  assert.deepEqual(manifest.settings.find(item => item.key === "enableDanmaku"), {
+    key: "enableDanmaku", label: "播放时加载 B站弹幕", type: "boolean", default: true, frontendReadable: true,
+    description: "开启后播放 B站视频时自动加载视频弹幕，需懒猫影视支持自定义流弹幕透传",
+  });
+});
+
+test("sandbox danmaku decodes Protobuf, filters and sorts comments, and serves the cached JSON", async () => {
+  const largeId = 9007199254740992n;
+  const segments = new Map([
+    [1, Buffer.concat([
+      protoBytes(2, Buffer.from("unknown top-level field")),
+      danmakuElement({ id: 14, progress: 12250, mode: 4, color: 16711680, content: "底部" }),
+      protoBytes(1, Buffer.from([8, 128])),
+      danmakuElement({ id: largeId, progress: 1020, mode: 2, midHash: "deadbeef", content: "滚动 😀" }),
+      danmakuElement({ id: 15, progress: 10, mode: 7, content: "高级弹幕" }),
+      danmakuElement({ id: 16, progress: 20, mode: 8, content: "代码弹幕" }),
+      Buffer.from([10, 10, 8]),
+    ])],
+    [2, Buffer.concat([
+      danmakuElement({ id: largeId, progress: 500, mode: 1, content: "重复弹幕" }),
+      danmakuElement({ id: largeId + 1n, progress: 2000, mode: 3, content: "另一条 64 位 ID" }),
+      danmakuElement({ id: 18, progress: 2250, mode: 6, content: "反向滚动" }),
+      danmakuElement({ id: 19, progress: 2750, mode: 5, content: "顶部" }),
+      danmakuElement({ id: 20, progress: 3000, content: " \n " }),
+    ])],
+    [4, danmakuElement({ progress: 4500, content: "无 ID" })],
+  ]);
+  let active = 0;
+  let maxActive = 0;
+  const sb = createSandbox({ transport: async input => {
+    const { pathname, searchParams } = new URL(input);
+    assert.equal(pathname, DANMAKU_PATH);
+    assert.equal(searchParams.get("oid"), "101");
+    assert.equal(searchParams.get("type"), "1");
+    assert.deepEqual([...searchParams.keys()], ["type", "oid", "segment_index"]);
+    const index = Number(searchParams.get("segment_index"));
+    maxActive = Math.max(maxActive, ++active);
+    await Promise.resolve();
+    active--;
+    if (index === 3) throw new Error("Segment fetch failed");
+    return new Response(segments.get(index));
+  } });
+  const url = danmakuUrl(sb, { cid: 101, duration: 99999 });
+  const response = await sb.serve(url);
+  assert.equal(response.kind, "body");
+  assert.equal(response.status, 200);
+  assert.equal(response.contentType, JSON_CONTENT_TYPE);
+  assert.deepEqual(response.headers, { "Cache-Control": "private, max-age=1800" });
+  assert.deepEqual(JSON.parse(response.body), { count: 6, comments: [
+    { cid: Number(largeId), p: "1.02,1,16777215,deadbeef", m: "滚动 😀" },
+    { cid: Number(largeId + 1n), p: "2.00,1,16777215,0", m: "另一条 64 位 ID" },
+    { cid: 18, p: "2.25,1,16777215,0", m: "反向滚动" },
+    { cid: 19, p: "2.75,5,16777215,0", m: "顶部" },
+    { cid: 5, p: "4.50,1,16777215,0", m: "无 ID" },
+    { cid: 14, p: "12.25,4,16711680,0", m: "底部" },
+  ] });
+  assert.deepEqual(sb.requests.map(({ url }) => Number(new URL(url).searchParams.get("segment_index"))),
+    Array.from({ length: 20 }, (_, index) => index + 1));
+  assert.equal(maxActive, 4);
+  const key = "dm:v1:101";
+  assert.equal(sb.cache.get(key).bytes.toString("utf8"), response.body);
+  sb.advance(1799000);
+  assert.deepEqual(await sb.serve(url), { kind: "cacheFile", key, contentType: JSON_CONTENT_TYPE });
+  assert.equal(sb.requests.length, 20);
+  sb.advance(1000);
+  assert.equal((await sb.serve(url)).kind, "body");
+  assert.equal(sb.requests.length, 40);
+});
+
+test("sandbox danmaku probes without duration and still returns JSON when the cache write fails", async () => {
+  const sb = createSandbox({ base64Field: "value", failCachePut: true, transport: async input => {
+    const index = Number(new URL(input).searchParams.get("segment_index"));
+    if (index > 2) return new Response();
+    return new Response(danmakuElement({ id: index, progress: index === 1 ? 345000 : 370000, content: "探测" }));
+  } });
+  const invalid = await sb.serve(danmakuUrl(sb, {}));
+  assert.deepEqual(JSON.parse(invalid.body), { count: 0, comments: [] });
+  assert.equal(sb.requests.length, 0);
+  const response = await sb.serve(danmakuUrl(sb, { cid: 101 }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { count: 2, comments: [
+    { cid: 1, p: "345.00,1,16777215,0", m: "探测" },
+    { cid: 2, p: "370.00,1,16777215,0", m: "探测" },
+  ] });
+  assert.deepEqual(sb.requests.map(({ url }) => new URL(url).searchParams.get("segment_index")), ["1", "2", "3"]);
+  assert.equal(sb.cache.has("dm:v1:101"), false);
+});
+
+test("preparePlay signs danmaku for known cids and respects enableDanmaku", async () => {
+  const sb = createSandbox({ transport: fixture({ singlePart: true }) });
+  const payload = { bvid: MOCK_VIDEO, mode: "mp4", playlist: [
+    { bvid: "BV1TESTTEST2", cid: 0 }, { bvid: MOCK_VIDEO }, { bvid: "BV1TESTTEST3", cid: 103 },
+  ] };
+  const byDefault = await sb.action("preparePlay", payload);
+  status("preparePlay", byDefault);
+  assert.deepEqual(byDefault.items.map(({ cid }) => cid), [0, 101, 103]);
+  assert.ok(!Object.hasOwn(byDefault.items[0], "danmaku"));
+  for (const [item, expectedDuration] of [[byDefault.items[1], "120"], [byDefault.items[2], null]]) {
+    assert.equal(item.danmaku.format, "dandanplay");
+    const signed = new URL(item.danmaku.url);
+    assert.equal(signed.pathname, "/serve/danmaku/danmaku.json");
+    assert.equal(signed.searchParams.get("cid"), String(item.cid));
+    assert.equal(signed.searchParams.get("duration"), expectedDuration);
+  }
+  sb.settings.enableDanmaku = true;
+  assert.equal((await sb.action("preparePlay", payload)).items[1].danmaku.format, "dandanplay");
+  sb.settings.enableDanmaku = false;
+  const signedBefore = sb.signedUrls.filter(url => url.pathname.includes("/danmaku/")).length;
+  const disabled = await sb.action("preparePlay", payload);
+  status("preparePlay", disabled);
+  assert.ok(disabled.items.every(item => !Object.hasOwn(item, "danmaku")));
+  assert.equal(sb.signedUrls.filter(url => url.pathname.includes("/danmaku/")).length, signedBefore);
 });
 
 const QR_KEY = "test key/+";
@@ -586,6 +746,8 @@ test("sandbox DASH v0 and v1 indexes, quality deduplication, lazy episodes, CDN 
   assert.equal(play.startIndex, 1);
   assert.equal(play.items.length, 3);
   assert.ok(play.items.every(item => !Object.hasOwn(item, "headers") && !item.isLive));
+  assert.ok(play.items.every(item => item.danmaku.format === "dandanplay" &&
+    Number(new URL(item.danmaku.url).searchParams.get("cid")) === item.cid));
   assert.equal(sb.requests.filter(row => row.path === "/x/player/wbi/playurl").length, 1);
   const master = await sb.serve(play.items[play.startIndex].url);
   const { audioUrl, videoUrls } = masterTracks(master);
@@ -720,6 +882,44 @@ test("live B站 public video and UP search plus BV and av direct links", { timeo
   assert.equal(direct.notice, "已识别视频，点击即可播放");
   const av = await sb.action("searchVideos", { keyword: "bilibili.com/video/av" + direct.items[0].aid });
   assert.equal(av.items[0]?.bvid, LIVE_VIDEO, av.notice);
+});
+
+test("live B站 popular video seg.so decodes Chinese danmaku into dandanplay JSON", { timeout: 20000 }, async t => {
+  const responses = [];
+  const sb = createSandbox({ transport: async (url, init) => {
+    const response = await fetch(url, init);
+    if (new URL(url).pathname === DANMAKU_PATH) responses.push(response);
+    return response;
+  } });
+  const direct = await sb.action("listFeed", { keyword: LIVE_DANMAKU_VIDEO });
+  const video = direct.items[0];
+  assert.equal(video?.bvid, LIVE_DANMAKU_VIDEO, direct.notice);
+  assert.ok(video.cid && video.duration > 0);
+  const url = danmakuUrl(sb, { cid: video.cid, duration: video.duration });
+  const response = await sb.serve(url);
+  assert.equal(response.status, 200);
+  assert.equal(response.contentType, JSON_CONTENT_TYPE);
+  assert.ok(responses.length > 0);
+  for (const upstream of responses) {
+    assert.equal(upstream.status, 200);
+    assert.equal(upstream.headers.get("content-encoding"), null);
+  }
+  const { count, comments } = JSON.parse(response.body);
+  assert.equal(count, comments.length);
+  assert.ok(comments.some(({ m }) => /\p{Script=Han}/u.test(m)));
+  let lastTime = -1;
+  for (const comment of comments) {
+    const { cid, p, m } = comment;
+    assert.deepEqual(Object.keys(comment), ["cid", "p", "m"]);
+    assert.ok(Number.isFinite(cid) && cid > 0);
+    assert.match(p, /^\d+\.\d{2},[145],\d+,[^,]+$/);
+    assert.ok(typeof m === "string" && m.trim());
+    const time = Number(p.split(",")[0]);
+    assert.ok(time >= lastTime);
+    lastTime = time;
+  }
+  assert.equal((await sb.serve(url)).kind, "cacheFile");
+  t.diagnostic(`${video.bvid} cid=${video.cid}: ${count} comments from ${responses.length} segment(s)`);
 });
 
 test("live B站 creator landing, local aggregation and single creator pagination", { timeout: 45000 }, async t => {

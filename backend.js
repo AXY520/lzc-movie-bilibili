@@ -20,6 +20,8 @@ const PLAY_REFRESH_MS = 15 * 60 * 1000;
 const PROXY_CACHE_TTL = 300;
 const PROXY_RETRY_MIN_MS = 1500;
 const PROXY_RETRY_MAX_MS = 240000;
+const DANMAKU_TTL = 1800;
+const DANMAKU_CONTENT_TYPE = "application/json; charset=utf-8";
 const QUALITY_LABELS = {
   127: "8K 超高清", 126: "杜比视界", 125: "HDR 真彩色", 120: "4K 超清", 116: "1080P60 高帧率",
   112: "1080P+ 高码率", 80: "1080P 高清", 74: "720P60 高帧率", 64: "720P 高清",
@@ -833,7 +835,7 @@ async function openSession(ref, options, acct, { dashOnly = false, probe = true 
 }
 
 function signed(route, query) {
-  const suffix = { master: "master.m3u8", media: "media.m3u8", seg: "segment.m4s", stream: "video.mp4" };
+  const suffix = { master: "master.m3u8", media: "media.m3u8", seg: "segment.m4s", stream: "video.mp4", danmaku: "danmaku.json" };
   return host.serve.signUrl(route, query, { pathSuffix: suffix[route], ttlSec: PLAY_TTL });
 }
 
@@ -941,6 +943,130 @@ async function fullRange(session, track) {
   return [{ offset: start, length: length > start ? length - start : Math.max(1, Math.ceil(duration * track.bandwidth / 8)), duration }];
 }
 
+function readProtoFields(bytes, onField) {
+  let offset = 0;
+  function varint() {
+    let value = 0n;
+    for (let shift = 0n; shift <= 63n && offset < bytes.length; shift += 7n) {
+      const byte = bytes[offset++];
+      if (shift === 63n && byte > 1) break;
+      value |= BigInt(byte & 127) << shift;
+      if (!(byte & 128)) return value;
+    }
+    throw new Error("Invalid Protobuf varint");
+  }
+  while (offset < bytes.length) {
+    const tag = Number(varint());
+    const field = tag >>> 3;
+    if (!field || tag > 0xffffffff) throw new Error("Invalid Protobuf tag");
+    const wire = tag & 7;
+    if (wire === 0) {
+      onField(field, wire, varint());
+      continue;
+    }
+    const size = wire === 2 ? Number(varint()) : { 1: 8, 5: 4 }[wire];
+    if (size === undefined || size > bytes.length - offset) throw new Error("Invalid Protobuf field length");
+    const start = offset;
+    offset += size;
+    if (wire === 2) onField(field, wire, bytes.subarray(start, offset));
+  }
+}
+
+function decodeDanmaku(base64) {
+  const entries = [];
+  const decoder = new TextDecoder();
+  const numberFields = { 2: "progress", 3: "mode", 4: "fontsize", 5: "color", 8: "ctime" };
+  try {
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    readProtoFields(bytes, (field, wire, message) => {
+      if (field !== 1 || wire !== 2) return;
+      const entry = { id: 0n, progress: 0, mode: 0, fontsize: 0, color: 0, midHash: "", content: "", ctime: 0 };
+      try {
+        readProtoFields(message, (field, wire, value) => {
+          if (wire === 0 && field === 1) entry.id = value;
+          else if (wire === 0 && numberFields[field]) entry[numberFields[field]] = Number(value);
+          else if (wire === 2 && field === 6) entry.midHash = decoder.decode(value);
+          else if (wire === 2 && field === 7) entry.content = decoder.decode(value);
+        });
+        entries.push(entry);
+      } catch {
+        // A malformed element does not affect the next length-delimited element.
+      }
+    });
+  } catch {
+    // Keep any complete elements decoded before the damaged segment data.
+  }
+  return entries;
+}
+
+async function fetchDanmakuSegment(cid, index) {
+  const key = `dm:seg:v1:${cid}:${index}`;
+  const url = `${API}/x/v2/dm/web/seg.so?type=1&oid=${cid}&segment_index=${index}`;
+  try {
+    // The host does not decode the deflate used by comment.bilibili.com XML.
+    // Request uncompressed Protobuf and read the cached bytes as base64.
+    const fetched = await host.cache.fetchToCache({
+      key, url, headers: { ...MEDIA_HEADERS, "Accept-Encoding": "identity" },
+      // Keep up to 20 requests within the route's time budget on synchronous hosts.
+      ttlSec: DANMAKU_TTL, timeoutMs: 2000, maxBytes: 1024 * 1024,
+    });
+    if (fetched?.ok === false || (fetched?.status && fetched.status !== 200)) return [];
+    const result = await host.cache.get(key, { encoding: "base64" });
+    const base64 = result?.valueBase64 || result?.value;
+    if (result?.found && base64) return decodeDanmaku(base64);
+  } catch {
+    // Leave failed segments out of the response.
+  }
+  return [];
+}
+
+async function loadDanmaku(cid, duration) {
+  const entries = [];
+  const seen = new Set();
+  function addSegment(segment) {
+    let maxProgress = -1;
+    for (const entry of segment) {
+      const mode = [1, 2, 3, 6].includes(entry.mode) ? 1 : entry.mode;
+      if (![1, 4, 5].includes(mode) || !entry.content.trim() || !Number.isSafeInteger(entry.progress)) continue;
+      maxProgress = Math.max(maxProgress, entry.progress);
+      if (entries.length >= 15000 || seen.has(entry.id)) continue;
+      if (entry.id) seen.add(entry.id);
+      entries.push({ ...entry, mode });
+    }
+    return maxProgress;
+  }
+
+  const segmentCount = Math.max(1, Math.min(20, Math.ceil((duration || 360) / 360)));
+  let firstSegmentEnd = -1;
+  for (let index = 1; index <= segmentCount; index += 4) {
+    const batch = await Promise.all(Array.from({ length: Math.min(4, segmentCount - index + 1) },
+      (_, offset) => fetchDanmakuSegment(cid, index + offset)));
+    for (const [offset, segment] of batch.entries()) {
+      const end = addSegment(segment);
+      if (index + offset === 1) firstSegmentEnd = end;
+    }
+  }
+  if (!duration && firstSegmentEnd >= 340000) {
+    for (let index = 2; index <= 4; index++) {
+      if (addSegment(await fetchDanmakuSegment(cid, index)) < 0) break;
+    }
+  }
+
+  return entries.sort((a, b) => a.progress - b.progress).map((entry, index) => ({
+    cid: Number(entry.id) || index + 1,
+    p: `${(entry.progress / 1000).toFixed(2)},${entry.mode},${entry.color},${entry.midHash || "0"}`,
+    m: entry.content,
+  }));
+}
+
+function danmakuResponse(comments) {
+  return {
+    kind: "body", status: 200, contentType: DANMAKU_CONTENT_TYPE,
+    headers: { "Cache-Control": `private, max-age=${DANMAKU_TTL}` },
+    body: JSON.stringify({ count: comments.length, comments }),
+  };
+}
+
 const serve = {
   async stream(req = {}) {
     try {
@@ -1010,6 +1136,29 @@ const serve = {
       return proxy(track.url);
     } catch (error) {
       return unavailable(error);
+    }
+  },
+  async danmaku(req = {}) {
+    try {
+      const cid = int(req.query?.cid);
+      const duration = int(req.query?.duration);
+      if (!cid) return danmakuResponse([]);
+      const key = `dm:v1:${cid}`;
+      try {
+        const cached = await host.cache.get(key, { encoding: "utf8" });
+        if (cached?.found) return { kind: "cacheFile", key, contentType: DANMAKU_CONTENT_TYPE };
+      } catch {
+        // A cache read failure still allows a fresh fetch.
+      }
+      const response = danmakuResponse(await loadDanmaku(cid, duration));
+      try {
+        await host.cache.put(key, response.body, { ttlSec: DANMAKU_TTL, contentType: DANMAKU_CONTENT_TYPE });
+      } catch {
+        // The response is still usable without a cached copy.
+      }
+      return response;
+    } catch {
+      return danmakuResponse([]);
     }
   },
 };
@@ -1418,6 +1567,7 @@ const actions = {
       const session = await openSession({ ...videoRef(current), cid: current.cid }, options, acct);
       const sid = host.crypto.randomHex(12);
       saveSession(sid, session);
+      const enableDanmaku = setting("enableDanmaku", true) !== false;
       const items = queue.slice(first, first + 100).map(entry => {
         const isCurrent = entry.id === current.id;
         const route = (isCurrent ? Boolean(session.dash) : options.mode !== "mp4") ? "master" : "stream";
@@ -1429,6 +1579,10 @@ const actions = {
           url: signed(route, isCurrent ? { sid } : { ...videoRef(entry), cid: entry.cid, ...options }),
           logo: entry.cover || detail.cover, isLive: false, startTime: resume ? entry.progressSec : 0,
           duration: entry.duration,
+          ...(enableDanmaku && entry.cid ? { danmaku: {
+            url: signed("danmaku", { cid: entry.cid, ...(entry.duration ? { duration: entry.duration } : {}) }),
+            format: "dandanplay",
+          } } : {}),
         };
       });
       const mode = session.dash ? "hls" : "mp4";

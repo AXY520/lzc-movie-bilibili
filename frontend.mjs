@@ -14,6 +14,8 @@ const TRANSLATIONS = {
     "settings.preferredQuality.description": "实际清晰度取决于视频片源、流模式和 B站账号权限",
     "settings.preferredCodec.label": "首选编码",
     "settings.preferredCodec.description": "有多个可用编码时优先使用所选编码",
+    "settings.enableDanmaku.label": "播放时加载 B站弹幕",
+    "settings.enableDanmaku.description": "开启后播放 B站视频时自动加载视频弹幕，需懒猫影视支持自定义流弹幕透传",
     "settings.refreshOnOpen.label": "每次打开自动刷新",
     "settings.refreshOnOpen.description": "进入或切回 B站订阅时自动刷新当前列表",
     "settings.syncBiliHistory.label": "同步 B站播放历史",
@@ -108,6 +110,8 @@ const TRANSLATIONS = {
     "settings.preferredQuality.description": "Available quality depends on the video, stream mode, and Bilibili account",
     "settings.preferredCodec.label": "Preferred codec",
     "settings.preferredCodec.description": "Prefer this codec when multiple codecs are available",
+    "settings.enableDanmaku.label": "Load Bilibili danmaku during playback",
+    "settings.enableDanmaku.description": "Automatically load comments from Bilibili videos. Requires LazyCat Movie support for danmaku on custom streams.",
     "settings.refreshOnOpen.label": "Refresh on open",
     "settings.refreshOnOpen.description": "Refresh the current list when opening or returning to Bilibili Subscriptions",
     "settings.syncBiliHistory.label": "Sync Bilibili watch history",
@@ -603,6 +607,7 @@ export function register(ctx) {
       if (!url) continue;
       const id = String(source.id ?? source.cid ?? index);
       const logo = toAbsoluteHttpUrl(source.logo);
+      const danmakuUrl = toAbsoluteHttpUrl(source.danmaku?.url);
       if (index <= requestedIndex) startIndex = items.length;
       items.push({
         id,
@@ -612,6 +617,7 @@ export function register(ctx) {
         isLive: false,
         startTime: source.startTime,
         duration: source.duration,
+        ...(danmakuUrl ? { danmaku: { url: danmakuUrl, format: source.danmaku.format || "dandanplay" } } : {}),
       });
       identities.set(id, { ...videoIdentity(source), duration: source.duration });
     }
