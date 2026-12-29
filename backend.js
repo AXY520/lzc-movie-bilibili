@@ -3,6 +3,10 @@
 const host = globalThis.host;
 const API = "https://api.bilibili.com";
 const ORIGIN = "https://www.bilibili.com";
+const PASSPORT_QR = "https://passport.bilibili.com/x/passport-login/web/qrcode";
+const AUTH_KEY = "auth:v1";
+const SETTINGS_PROFILE_KEY = "auth:settings-profile:v1";
+const LOGIN_COOKIES = ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"];
 const DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MEDIA_HEADERS = { "User-Agent": DESKTOP_UA, Referer: ORIGIN + "/", Origin: ORIGIN };
 const WBI_MIXIN = [
@@ -101,15 +105,29 @@ function cookieParts(value) {
   return pairs;
 }
 
-function account() {
-  const pairs = cookieParts(setting("bilibiliCookie", ""));
+function accountFromCookie(pairs, source, profile = {}) {
   const loggedIn = pairs.has("SESSDATA");
   return {
     loggedIn,
     cookie: loggedIn ? Array.from(pairs, ([key, value]) => key + "=" + value).join("; ") : "",
-    mid: loggedIn ? midString(pairs.get("DedeUserID")) : "",
+    source: loggedIn ? source : "none",
+    mid: loggedIn ? midString(profile.mid) || midString(pairs.get("DedeUserID")) : "",
     csrf: loggedIn ? pairs.get("bili_jct") || "" : "",
+    name: loggedIn ? profile.name || "" : "",
+    face: loggedIn ? profile.face || "" : "",
+    updatedAt: loggedIn ? profile.updatedAt || 0 : 0,
   };
+}
+
+function account() {
+  const saved = kvGet(AUTH_KEY, null);
+  const qr = cookieParts(saved?.cookie);
+  if (qr.has("SESSDATA")) return accountFromCookie(qr, "qr", saved);
+  return accountFromCookie(cookieParts(setting("bilibiliCookie", "")), "settings");
+}
+
+function publicAuth({ loggedIn, source, mid, name, face, updatedAt }) {
+  return { loggedIn, source, mid, name: name || (mid ? "UID " + mid : ""), face, updatedAt };
 }
 
 function requestHeaders(cookie) {
@@ -168,6 +186,66 @@ async function api(path, params, acct, form) {
 async function nav(acct) {
   // Anonymous nav returns -101 with public WBI keys in data.
   return await responseJson(await sendRequest(apiRequest("/x/web-interface/nav", {}, acct.cookie)));
+}
+
+async function accountProfile(acct) {
+  try {
+    const { code, data } = await nav(acct);
+    if (code === -101 || data?.isLogin === false) return { loggedIn: false, mid: acct.mid };
+    if (code === 0 && data) {
+      return { mid: midString(data.mid) || acct.mid, name: String(data.uname || "").trim(), face: https(data.face) };
+    }
+  } catch {
+    // A temporary nav failure still allows the UID from the Cookie to be shown.
+  }
+  return { mid: acct.mid };
+}
+
+async function settingsProfile(acct) {
+  const bytes = new TextEncoder().encode(acct.cookie);
+  const fingerprint = host.crypto.hash("sha256", btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join("")));
+  const cachedProfile = kvGet(SETTINGS_PROFILE_KEY, null);
+  if (cachedProfile?.fingerprint === fingerprint) return cachedProfile.profile;
+  const profile = await accountProfile(acct);
+  kvSet(SETTINGS_PROFILE_KEY, { fingerprint, profile }, 600);
+  return profile;
+}
+
+async function authStatus() {
+  const acct = account();
+  return publicAuth(acct.source === "settings" ? { ...acct, ...await settingsProfile(acct) } : acct);
+}
+
+function clearFollowingCaches(...mids) {
+  for (const mid of new Set(mids.filter(Boolean))) host.kv.delete("following:v1:" + mid);
+}
+
+function qrRequest(path, params = {}) {
+  return sendRequest({
+    url: PASSPORT_QR + path + "?" + queryString({ ...params, source: "main-fe-header" }),
+    headers: requestHeaders(),
+    timeoutMs: 8000,
+  });
+}
+
+function qrCookies(res, redirect) {
+  const pairs = new Map();
+  const headers = res.headers?.setCookies?.() ?? res.setCookies ?? [];
+  for (const header of headers) {
+    for (const [name, value] of cookieParts(String(header).split(";", 1)[0])) pairs.set(name, value);
+  }
+  if (redirect) {
+    try {
+      const { searchParams } = new URL(redirect);
+      for (const name of LOGIN_COOKIES) {
+        const value = searchParams.get(name);
+        if (!pairs.has(name) && value && !/[;\r\n]/.test(value)) pairs.set(name, value);
+      }
+    } catch {
+      // The response can carry the complete Cookie in Set-Cookie alone.
+    }
+  }
+  return pairs;
 }
 
 async function wbiKey(acct) {
@@ -321,6 +399,7 @@ function subMap(items = subscriptions()) {
 
 async function accountMid(acct) {
   if (acct.mid) return acct.mid;
+  if (acct.source === "settings") return (await settingsProfile(acct)).mid;
   return midString((await nav(acct)).data?.mid);
 }
 
@@ -429,10 +508,13 @@ async function popular(filter, page, pageSize, acct) {
 
 async function dynamic(page, pageSize, cursor, acct, local) {
   if (!acct.loggedIn) {
-    if (local.length) return aggregate(local, page, pageSize, acct);
+    if (local.length) {
+      const data = await aggregate(local, page, pageSize, acct);
+      return { ...data, notice: data.notice || "登录 B站可同步动态，当前展示本地订阅更新" };
+    }
     return {
       ...await popular("", page, pageSize, acct), subFilters: [],
-      notice: "未配置 B站 Cookie 且暂未订阅 UP 主，当前展示热门视频；可在搜索框搜 UP 主订阅，或在「设置 → 插件管理 → B站订阅」填入 Cookie 同步真实动态",
+      notice: "登录 B站可同步动态，当前展示热门视频",
     };
   }
   const data = await api("/x/polymer/web-dynamic/v1/feed/all", { type: "video", page, ...(cursor ? { offset: cursor } : {}) }, acct);
@@ -450,14 +532,14 @@ async function dynamic(page, pageSize, cursor, acct, local) {
 }
 
 async function toview(page, pageSize, acct) {
-  if (!acct.loggedIn) return { items: [], notice: "请在「设置 → 插件管理 → B站订阅」配置 B站 Cookie 后查看稍后再看" };
+  if (!acct.loggedIn) return { items: [], notice: "登录 B站后可查看稍后再看" };
   const data = await api("/x/v2/history/toview/web", {}, acct);
   return paged((data.list || []).map(videoCard), page, pageSize);
 }
 
 async function favorites(filter, page, acct) {
   const mid = acct.loggedIn ? await accountMid(acct) : "";
-  if (!mid) return { items: [], notice: "请在「设置 → 插件管理 → B站订阅」配置有效的 B站 Cookie 后查看收藏夹" };
+  if (!mid) return { items: [], loggedIn: false, notice: "登录 B站后可查看收藏夹" };
   const data = await api("/x/v3/fav/folder/created/list-all", { up_mid: mid }, acct);
   const subFilters = (data.list || []).map(row => ({ value: String(row.id), label: row.title, count: int(row.media_count) }));
   const activeSubFilter = subFilters.some(row => row.value === filter) ? filter : subFilters[0]?.value || "";
@@ -932,6 +1014,242 @@ const serve = {
   },
 };
 
+// QR Model 2, byte mode, error correction level L.
+const QR_VERSION_SPECS_L = [
+  { version: 1, totalCodewords: 26, ecCodewordsPerBlock: 7, group1Blocks: 1, group1DataCodewords: 19, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [] },
+  { version: 2, totalCodewords: 44, ecCodewordsPerBlock: 10, group1Blocks: 1, group1DataCodewords: 34, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 18] },
+  { version: 3, totalCodewords: 70, ecCodewordsPerBlock: 15, group1Blocks: 1, group1DataCodewords: 55, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 22] },
+  { version: 4, totalCodewords: 100, ecCodewordsPerBlock: 20, group1Blocks: 1, group1DataCodewords: 80, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 26] },
+  { version: 5, totalCodewords: 134, ecCodewordsPerBlock: 26, group1Blocks: 1, group1DataCodewords: 108, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 30] },
+  { version: 6, totalCodewords: 172, ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 68, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 34] },
+  { version: 7, totalCodewords: 196, ecCodewordsPerBlock: 20, group1Blocks: 2, group1DataCodewords: 78, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 22, 38] },
+  { version: 8, totalCodewords: 242, ecCodewordsPerBlock: 24, group1Blocks: 2, group1DataCodewords: 97, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 24, 42] },
+  { version: 9, totalCodewords: 292, ecCodewordsPerBlock: 30, group1Blocks: 2, group1DataCodewords: 116, group2Blocks: 0, group2DataCodewords: 0, alignmentCenters: [6, 26, 46] },
+  { version: 10, totalCodewords: 346, ecCodewordsPerBlock: 18, group1Blocks: 2, group1DataCodewords: 68, group2Blocks: 2, group2DataCodewords: 69, alignmentCenters: [6, 28, 50] },
+];
+
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(function initGf() {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    QR_GF_EXP[i] = x;
+    QR_GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+})();
+
+function renderQrSvgDataUrl(text) {
+  const bytes = new TextEncoder().encode(text);
+  let spec = null;
+  for (const s of QR_VERSION_SPECS_L) {
+    const totalData = s.group1Blocks * s.group1DataCodewords + s.group2Blocks * s.group2DataCodewords;
+    const countBits = s.version >= 10 ? 16 : 8;
+    const maxBytes = Math.floor((totalData * 8 - 4 - countBits) / 8);
+    if (bytes.length <= maxBytes) {
+      spec = s;
+      break;
+    }
+  }
+  if (!spec) throw new Error("QR payload too long");
+
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]]);
+  const rsRem = (data, deg) => {
+    let poly = new Uint8Array([1]);
+    for (let i = 0; i < deg; i++) {
+      const next = new Uint8Array(poly.length + 1);
+      const root = QR_GF_EXP[i];
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], root);
+      }
+      poly = next;
+    }
+    const rem = new Uint8Array(deg);
+    for (let i = 0; i < data.length; i++) {
+      const factor = data[i] ^ rem[0];
+      rem.copyWithin(0, 1);
+      rem[deg - 1] = 0;
+      if (factor !== 0) {
+        for (let j = 0; j < deg; j++) rem[j] ^= gfMul(poly[j + 1], factor);
+      }
+    }
+    return rem;
+  };
+
+  const totalData = spec.group1Blocks * spec.group1DataCodewords + spec.group2Blocks * spec.group2DataCodewords;
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+  };
+  pushBits(4, 4);
+  pushBits(bytes.length, spec.version >= 10 ? 16 : 8);
+  for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+  const termLen = Math.min(4, totalData * 8 - bits.length);
+  for (let i = 0; i < termLen; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const dataCw = new Uint8Array(totalData);
+  let bi = 0;
+  for (let i = 0; i < bits.length; i += 8) {
+    let b = 0;
+    for (let k = 0; k < 8; k++) b = (b << 1) | bits[i + k];
+    dataCw[bi++] = b;
+  }
+  const pads = [0xec, 0x11];
+  for (let p = 0; bi < totalData; p++) dataCw[bi++] = pads[p & 1];
+
+  const dataBlocks = [];
+  const ecBlocks = [];
+  let off = 0;
+  for (let i = 0; i < spec.group1Blocks; i++) {
+    const sl = dataCw.subarray(off, off + spec.group1DataCodewords);
+    off += spec.group1DataCodewords;
+    dataBlocks.push(sl);
+    ecBlocks.push(rsRem(sl, spec.ecCodewordsPerBlock));
+  }
+  for (let i = 0; i < spec.group2Blocks; i++) {
+    const sl = dataCw.subarray(off, off + spec.group2DataCodewords);
+    off += spec.group2DataCodewords;
+    dataBlocks.push(sl);
+    ecBlocks.push(rsRem(sl, spec.ecCodewordsPerBlock));
+  }
+  const fullCw = new Uint8Array(spec.totalCodewords);
+  let oi = 0;
+  const maxD = Math.max(spec.group1DataCodewords, spec.group2DataCodewords);
+  for (let col = 0; col < maxD; col++) {
+    for (const blk of dataBlocks) if (col < blk.length) fullCw[oi++] = blk[col];
+  }
+  for (let col = 0; col < spec.ecCodewordsPerBlock; col++) {
+    for (const blk of ecBlocks) fullCw[oi++] = blk[col];
+  }
+
+  const size = 17 + spec.version * 4;
+  const base = new Uint8Array(size * size);
+  const fnMask = new Uint8Array(size * size);
+  const setFn = (r, c, dark) => {
+    if (r < 0 || r >= size || c < 0 || c >= size) return;
+    base[r * size + c] = dark ? 1 : 0;
+    fnMask[r * size + c] = 1;
+  };
+  const drawFinder = (tr, lc) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const r = tr + dr, c = lc + dc;
+        if (r < 0 || r >= size || c < 0 || c >= size) continue;
+        const inO = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const onB = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+        const inI = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+        setFn(r, c, inO && (onB || inI));
+      }
+    }
+  };
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  const centers = spec.alignmentCenters;
+  for (let i = 0; i < centers.length; i++) {
+    for (let j = 0; j < centers.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === centers.length - 1) || (i === centers.length - 1 && j === 0)) continue;
+      const cr = centers[i], cc = centers[j];
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) setFn(cr + dr, cc + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+      }
+    }
+  }
+  for (let i = 8; i < size - 8; i++) {
+    if (!fnMask[6 * size + i]) setFn(6, i, i % 2 === 0);
+    if (!fnMask[i * size + 6]) setFn(i, 6, i % 2 === 0);
+  }
+  setFn(size - 8, 8, true);
+  for (let i = 0; i <= 8; i++) {
+    if (!fnMask[8 * size + i]) setFn(8, i, false);
+    if (!fnMask[i * size + 8]) setFn(i, 8, false);
+  }
+  for (let i = 0; i < 8; i++) setFn(8, size - 1 - i, false);
+  for (let i = 0; i < 7; i++) setFn(size - 1 - i, 8, false);
+
+  if (spec.version >= 7) {
+    let rem = spec.version << 12;
+    for (let b = 17; b >= 12; b--) if ((rem >>> b) & 1) rem ^= 0x1f25 << (b - 12);
+    const vBits = (spec.version << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const bit = ((vBits >>> i) & 1) === 1;
+      const a = Math.floor(i / 3), b = (i % 3) + size - 11;
+      setFn(b, a, bit);
+      setFn(a, b, bit);
+    }
+  }
+
+  let bitIdx = 0;
+  const totalBits = fullCw.length * 8;
+  let upward = true;
+  for (let rc = size - 1; rc >= 1; rc -= 2) {
+    if (rc === 6) rc = 5;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? size - 1 - step : step;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = rc - dc;
+        if (fnMask[r * size + c]) continue;
+        let dark = false;
+        if (bitIdx < totalBits) {
+          dark = ((fullCw[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1) === 1;
+          bitIdx++;
+        }
+        base[r * size + c] = dark ? 1 : 0;
+      }
+    }
+    upward = !upward;
+  }
+
+  // Mask 0 with Level L format bits
+  const mask = 0;
+  const grid = new Uint8Array(base);
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const idx = r * size + c;
+      if (!fnMask[idx] && (r + c) % 2 === 0) grid[idx] ^= 1;
+    }
+  }
+  const fData = (1 << 3) | mask;
+  let fRem = fData << 10;
+  for (let b = 14; b >= 10; b--) if ((fRem >>> b) & 1) fRem ^= 0x537 << (b - 10);
+  const fBits = ((fData << 10) | fRem) ^ 0x5412;
+  const fb = (i) => (fBits >>> i) & 1;
+  const tl = [
+    [8, 0, 14], [8, 1, 13], [8, 2, 12], [8, 3, 11], [8, 4, 10], [8, 5, 9], [8, 7, 8], [8, 8, 7],
+    [7, 8, 6], [5, 8, 5], [4, 8, 4], [3, 8, 3], [2, 8, 2], [1, 8, 1], [0, 8, 0],
+  ];
+  for (const [r, c, b] of tl) grid[r * size + c] = fb(b);
+  for (let i = 0; i < 7; i++) grid[(size - 1 - i) * size + 8] = fb(14 - i);
+  for (let i = 0; i < 8; i++) grid[8 * size + (size - 8 + i)] = fb(7 - i);
+
+  const margin = 4;
+  const viewSize = size + margin * 2;
+  const parts = [];
+  for (let r = 0; r < size; r++) {
+    let c = 0;
+    while (c < size) {
+      if (!grid[r * size + c]) {
+        c++;
+        continue;
+      }
+      let run = 1;
+      while (c + run < size && grid[r * size + c + run]) run++;
+      parts.push(`M${c + margin} ${r + margin}h${run}v1h-${run}z`);
+      c += run;
+    }
+  }
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges">` +
+    `<rect width="${viewSize}" height="${viewSize}" fill="#ffffff" rx="1.5"/>` +
+    `<path d="${parts.join("")}" fill="#111318"/>` +
+    `</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 function playFailure(error) {
   const notice = error?.message || "B站播放暂不可用";
   return { ok: false, error: notice, notice, reason: notice };
@@ -975,15 +1293,18 @@ const actions = {
           data = await dynamic(page, pageSize, payload.cursor, acct, local);
         } catch (error) {
           if (!acct.loggedIn || (error.code !== -101 && error.code !== -111)) throw error;
-          data = await dynamic(page, pageSize, "", { loggedIn: false, cookie: "" }, local);
-          data.notice = "B站 Cookie 已失效，请在插件设置中更新；" + (local.length ? "当前展示本地订阅更新" : "当前展示热门视频");
           response.loggedIn = false;
+          data = await dynamic(page, pageSize, "", { loggedIn: false, cookie: "" }, local);
+          data.notice = "B站 Cookie 已失效；" + (local.length ? "当前展示本地订阅更新" : "当前展示热门视频");
         }
       }
       Object.assign(response, data);
     } catch (error) {
       response.notice = error?.message || "B站暂不可用，请稍后重试";
-      if (error?.code === -101) response.loggedIn = false;
+      if ([-101, -111].includes(error?.code)) {
+        response.loggedIn = false;
+        if (!keyword && ["dynamic", "toview", "favorites"].includes(tab)) response.notice = "B站 Cookie 已失效，请重新登录";
+      }
     }
     const subs = subMap(local);
     response.items = mergeProgress(response.items, subs);
@@ -1207,6 +1528,60 @@ const actions = {
     } catch (error) {
       return playFailure(error);
     }
+  },
+
+  authStatus,
+
+  async bilibiliQrGenerate() {
+    const data = apiData(await responseJson(await qrRequest("/generate")));
+    const key = String(data.qrcode_key || "");
+    const url = String(data.url || "");
+    if (!key || !url) throw new Error("B站二维码生成失败");
+    const qrSvgDataUrl = renderQrSvgDataUrl(url);
+    const expiresAt = Date.now() + 180000;
+    kvSet("qr:" + key, { expiresAt }, 240);
+    return { key, url, qrSvgDataUrl, expiresAt };
+  },
+
+  async bilibiliQrPoll(payload = {}) {
+    const key = String(payload?.key || "").trim();
+    const qrKey = "qr:" + key;
+    const expired = { status: "expired", message: "二维码已过期，请刷新" };
+    if (!key || !kvGet(qrKey, null)) return expired;
+
+    const res = await qrRequest("/poll", { qrcode_key: key });
+    const data = apiData(await responseJson(res));
+    switch (Number(data.code)) {
+      case 86101: return { status: "pending", message: "等待扫码" };
+      case 86090: return { status: "scanned", message: "已扫码，请在手机上确认" };
+      case 86038:
+        host.kv.delete(qrKey);
+        return expired;
+      case 0: break;
+      default: throw new Error("B站二维码状态暂不可用");
+    }
+
+    const acct = accountFromCookie(qrCookies(res, data.url), "qr");
+    if (!acct.loggedIn) throw new Error("B站登录未返回有效凭证");
+    const profile = await accountProfile(acct);
+    if (!kvGet(qrKey, null)) return expired;
+    const previous = account();
+    const saved = { cookie: acct.cookie, mid: profile.mid, name: profile.name || "", face: profile.face || "", updatedAt: Date.now() };
+    kvSet(AUTH_KEY, saved);
+    host.kv.delete(qrKey);
+    clearFollowingCaches(previous.mid, kvGet(SETTINGS_PROFILE_KEY, null)?.profile?.mid, saved.mid);
+    return { status: "success", message: "B站登录成功", auth: publicAuth({ ...acct, ...saved }) };
+  },
+
+  async logout() {
+    const acct = account();
+    const settingsMid = kvGet(SETTINGS_PROFILE_KEY, null)?.profile?.mid;
+    host.kv.delete(AUTH_KEY);
+    host.kv.delete(SETTINGS_PROFILE_KEY);
+    clearFollowingCaches(acct.mid, settingsMid, midString(cookieParts(setting("bilibiliCookie", "")).get("DedeUserID")));
+    const auth = await authStatus();
+    clearFollowingCaches(auth.mid);
+    return auth;
   },
 };
 

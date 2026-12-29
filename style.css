@@ -324,6 +324,9 @@
 }
 
 .ylb-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   align-self: flex-start;
   max-width: 100%;
   padding: 5px 10px;
@@ -333,6 +336,16 @@
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
+}
+
+.ylb-notice button {
+  flex: none;
+}
+
+.ylb-login-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
 }
 
 .ylb-tile-grid {
@@ -442,6 +455,59 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+}
+
+.ylb-qr-dialog {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ylb-qr-frame {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  width: min(100%, 224px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.ylb-qr-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ylb-qr-status {
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.ylb-qr-account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: var(--page-secondary);
+  color: var(--text-primary);
+}
+
+.ylb-qr-account .ylb-up-avatar {
+  width: 44px;
+  height: 44px;
+  background: var(--card);
+}
+
+.ylb-qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .ylb-video-banner {

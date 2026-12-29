@@ -10,6 +10,7 @@ const vue = `
   const watchers = new WeakMap();
 
   export function defineComponent(component) { return component; }
+  export function computed(get) { return { get value() { return get(); } }; }
   export function h(type, props, children) {
     return { type, props: props || {}, children };
   }
@@ -109,12 +110,17 @@ const feed = (fields = {}) => ({
   items: [video(1)], matchedUps: [], subFilters: [], activeSubFilter: "",
   hasMore: false, nextCursor: "", notice: "", loggedIn: true, ...fields,
 });
+const signedOut = { loggedIn: false, source: "none", mid: "", name: "", face: "", updatedAt: 0 };
+const qrAccount = { loggedIn: true, source: "qr", mid: "42", name: "星球相机", face: "//img.example/42", updatedAt: 1 };
+const qrSvg = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
+const qr = (key = "qr-1") => ({ key, qrSvgDataUrl: qrSvg, expiresAt: Date.now() + 180_000 });
 
 function host(t, { settings = {}, lang = "zh", actions = {} } = {}) {
   const calls = [];
   const playback = [];
   const dialogs = [];
   const errors = [];
+  const successes = [];
   const prefs = { refreshOnOpen: false, ...settings };
   let translations;
   let settingsReads = 0;
@@ -132,6 +138,7 @@ function host(t, { settings = {}, lang = "zh", actions = {} } = {}) {
         if (action in actions) return actions[action](payload);
         const defaults = {
           listFeed: () => feed(),
+          authStatus: () => signedOut,
           searchVideos: () => ({ items: [], hasMore: false }),
           homeVideos: () => ({ items: [] }),
           listSubscriptions: () => ({ items: [] }),
@@ -152,17 +159,25 @@ function host(t, { settings = {}, lang = "zh", actions = {} } = {}) {
       t(key, params) {
         return String(translations[lang]?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => params?.[name] ?? "");
       },
-      toast: { error: (message) => errors.push(message) },
+      toast: { error: (message) => errors.push(message), success: (message) => successes.push(message) },
       openDialog(options) {
-        const entry = { ...options, closed: false };
+        const entry = {
+          ...options,
+          closed: false,
+          close() {
+            if (entry.closed) return;
+            entry.closed = true;
+            entry.onUnmount?.();
+          },
+        };
         dialogs.push(entry);
-        return { close: () => { entry.closed = true; } };
+        return { close: entry.close };
       },
     },
   });
   t.after(() => result.dispose());
   return {
-    result, calls, playback, dialogs, errors, prefs, translations,
+    result, calls, playback, dialogs, errors, successes, prefs, translations,
     get settingsReads() { return settingsReads; },
     requests(action) { return calls.filter((call) => call.action === action).map((call) => call.payload); },
   };
@@ -247,6 +262,21 @@ function mountPage(t, extension, dom, isMobile = false) {
   return { ...instance, render, mounted, unmount };
 }
 
+async function mountDialog(t, entry) {
+  assert.equal(entry.component.name, "BiliQrDialog");
+  const instance = setup(entry.component, entry.props);
+  entry.onUnmount = () => instance.unmount.forEach((hook) => hook());
+  t.after(entry.close);
+  await Promise.all(instance.mounted.map((hook) => hook()));
+  return instance.render;
+}
+
+function dialogButton(tree, label) {
+  const node = nodes(tree).find((item) => item.type?.name === "Button" && text(item) === label);
+  assert.ok(node, "Missing dialog button " + label);
+  return node;
+}
+
 test("zero-build ESM contribution and bilingual manifest settings", (t) => {
   const imports = [...source.matchAll(/^\s*import\s+.*?\s+from\s+["']([^"']+)["']/gm)].map((match) => match[1]);
   assert.deepEqual(imports, ["vue"]);
@@ -254,7 +284,7 @@ test("zero-build ESM contribution and bilingual manifest settings", (t) => {
   const { result, translations } = host(t, { lang: "en" });
   assert.equal(result.page.label, "Bilibili Subscriptions");
   assert.equal(result.page.placement, undefined);
-  assert.equal(result.page.toolbarActions, undefined);
+  assert.deepEqual(result.page.toolbarActions.value.map(({ label, dot }) => [label, dot]), [["QR Login", undefined]]);
   const morePage = result.homeSections.find(({ id }) => id === "bili-updates").morePage;
   assert.equal(morePage.toolbarActions, undefined);
   assert.deepEqual(Object.keys(translations.zh).sort(), Object.keys(translations.en).sort());
@@ -268,6 +298,150 @@ test("zero-build ESM contribution and bilingual manifest settings", (t) => {
       assert.ok(translations[lang][`settings.${key}.description`]);
     }
   }
+});
+
+test("the sole account action opens a QR code and success closes the dialog and reloads the current list", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let account = signedOut;
+  const states = ["pending", "scanned", "success"];
+  const extension = host(t, { settings: { defaultTab: "toview" }, actions: {
+    authStatus: () => account,
+    listFeed: () => feed({ items: account.loggedIn ? [video(42)] : [], loggedIn: account.loggedIn }),
+    bilibiliQrGenerate: () => qr(),
+    bilibiliQrPoll: () => {
+      const status = states.shift();
+      if (status === "success") account = qrAccount;
+      return { status, auth: account };
+    },
+  } });
+  const page = mountPage(t, extension, useDom(t));
+  await page.mounted;
+  const actions = extension.result.page.toolbarActions;
+  assert.equal(actions.value.length, 1);
+  assert.equal(actions.value[0].label, "扫码登录");
+  assert.ok(!Object.hasOwn(actions.value[0], "dot"));
+  await actions.value[0].onClick();
+  const entry = extension.dialogs[0];
+  const render = await mountDialog(t, entry);
+  const image = byClass(render(), "ylb-qr-image");
+  assert.equal(image.props.src, qrSvg);
+  assert.equal(image.props.alt, "B站登录二维码");
+  const nextPoll = async () => {
+    t.mock.timers.tick(2000);
+    await waitForRender();
+  };
+  await nextPoll();
+  assert.match(text(render()), /等待扫码/);
+  await nextPoll();
+  assert.match(text(render()), /已扫码，请在手机上确认/);
+  await nextPoll();
+  assert.equal(entry.closed, true);
+  assert.deepEqual(extension.successes, ["B站登录成功"]);
+  assert.deepEqual(actions.value.map(({ label, dot }) => [label, dot]), [["星球相机", "success"]]);
+  assert.deepEqual(extension.requests("listFeed").map(({ tab, page }) => [tab, page]), [["toview", 1], ["toview", 1]]);
+  assert.equal(component(page.render(), "YlbVideoCard").props.item.aid, 42);
+  t.mock.timers.tick(8000);
+  assert.deepEqual(extension.requests("bilibiliQrPoll"), Array.from({ length: 3 }, () => ({ key: "qr-1" })));
+});
+
+test("a QR account can start a replacement, return to the account during a poll, and sign out", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let account = qrAccount;
+  let finishPoll;
+  const extension = host(t, { settings: { defaultTab: "favorites" }, actions: {
+    authStatus: () => account,
+    listFeed: () => feed({ items: account.loggedIn ? [video(8)] : [], loggedIn: account.loggedIn }),
+    bilibiliQrGenerate: () => qr(),
+    bilibiliQrPoll: () => new Promise((resolve) => { finishPoll = resolve; }),
+    logout: () => { account = signedOut; return account; },
+  } });
+  const page = mountPage(t, extension, useDom(t));
+  await page.mounted;
+  const actions = extension.result.page.toolbarActions;
+  await actions.value[0].onClick();
+  const entry = extension.dialogs[0];
+  const render = await mountDialog(t, entry);
+  assert.match(text(render()), /星球相机UID 42扫码登录/);
+  assert.equal(nodes(render()).find((node) => node.type === "img").props.src, "https://img.example/42");
+  assert.equal(extension.requests("bilibiliQrGenerate").length, 0);
+  await dialogButton(render(), "重新扫码换号").props.onClick();
+  assert.ok(byClass(render(), "ylb-qr-image"));
+  t.mock.timers.tick(6000);
+  assert.equal(extension.requests("bilibiliQrPoll").length, 1);
+  dialogButton(render(), "返回账号").props.onClick();
+  finishPoll({ status: "success", auth: { ...qrAccount, name: "过时响应" } });
+  await waitForRender();
+  t.mock.timers.tick(4000);
+  assert.equal(extension.requests("bilibiliQrPoll").length, 1);
+  assert.equal(actions.value[0].label, "星球相机");
+  assert.equal(entry.closed, false);
+  await dialogButton(render(), "退出登录").props.onClick();
+  await waitForRender();
+  assert.equal(entry.closed, true);
+  assert.equal(extension.requests("logout").length, 1);
+  assert.equal(actions.value[0].label, "扫码登录");
+  assert.ok(!Object.hasOwn(actions.value[0], "dot"));
+  assert.deepEqual(extension.requests("listFeed").map(({ tab }) => tab), ["favorites", "favorites"]);
+  assert.ok(byClass(page.render(), "ylb-login-empty"));
+});
+
+test("settings Cookie card explains where to clear it and allows refreshing an expired replacement QR", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let generated = 0;
+  const status = { ...qrAccount, source: "settings", name: "" };
+  const extension = host(t, { lang: "en", actions: {
+    authStatus: () => status,
+    bilibiliQrGenerate: () => qr("qr-" + ++generated),
+    bilibiliQrPoll: () => ({ status: "expired" }),
+  } });
+  const actions = extension.result.page.toolbarActions;
+  await actions.value[0].onClick();
+  assert.equal(actions.value[0].label, "UID 42");
+  assert.equal(actions.value[0].dot, "success");
+  const entry = extension.dialogs[0];
+  const render = await mountDialog(t, entry);
+  assert.match(text(render()), /Plugin settings Cookie/);
+  assert.match(text(render()), /To clear it, open plugin settings/);
+  assert.doesNotMatch(text(render()), /Sign out/);
+  await dialogButton(render(), "Scan again to switch accounts").props.onClick();
+  t.mock.timers.tick(2000);
+  await waitForRender();
+  assert.match(text(render()), /QR code expired/);
+  t.mock.timers.tick(6000);
+  assert.deepEqual(extension.requests("bilibiliQrPoll"), [{ key: "qr-1" }]);
+  await dialogButton(render(), "Refresh QR code").props.onClick();
+  t.mock.timers.tick(2000);
+  await waitForRender();
+  assert.deepEqual(extension.requests("bilibiliQrPoll"), [{ key: "qr-1" }, { key: "qr-2" }]);
+  assert.equal(extension.requests("logout").length, 0);
+});
+
+test("signed-out channels guide users to QR login without adding settings controls", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const extension = host(t, { actions: {
+    listFeed: ({ tab }) => tab === "dynamic"
+      ? feed({ loggedIn: false, notice: "B站 Cookie 已失效；当前展示热门视频" })
+      : feed({ loggedIn: false, items: [] }),
+    bilibiliQrGenerate: () => qr(),
+  } });
+  const page = mountPage(t, extension, useDom(t), true);
+  await page.mounted;
+  for (const [index, channel] of ["动态更新", "稍后再看", "我的收藏夹"].entries()) {
+    await button(page.render(), channel).props.onClick();
+    const tree = page.render();
+    const prompt = byClass(tree, index === 0 ? "ylb-notice" : "ylb-login-empty");
+    if (index > 0) assert.equal(prompt.children[0].type.name, "EmptyState");
+    await dialogButton(prompt, "扫码登录").props.onClick();
+    const entry = extension.dialogs[index];
+    const render = await mountDialog(t, entry);
+    assert.ok(byClass(render(), "ylb-qr-image"));
+    assert.deepEqual(nodes([tree, render()]).filter((node) => node.type === "input").map((node) => node.props.type), ["text"]);
+    assert.equal(nodes([tree, render()]).some((node) => ["Select", "FormItem"].includes(node.type?.name)), false);
+    entry.close();
+    t.mock.timers.tick(6000);
+  }
+  assert.equal(extension.requests("bilibiliQrGenerate").length, 3);
+  assert.equal(extension.requests("bilibiliQrPoll").length, 0);
 });
 
 test("home and search delegate to the host contracts and the more page carries the dynamic cursor", async (t) => {

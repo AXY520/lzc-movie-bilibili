@@ -1,11 +1,11 @@
-import { defineComponent, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 
 const TRANSLATIONS = {
   zh: {
     "manifest.name": "B站订阅",
     "manifest.description": "浏览 B站动态、UP 主投稿、稍后再看、收藏夹和热门视频，支持多 P 合集连播、断点续播和高画质原生播放",
     "settings.bilibiliCookie.label": "B站登录 Cookie",
-    "settings.bilibiliCookie.description": "用于读取当前 B站账号的数据、获取可用清晰度和同步播放历史",
+    "settings.bilibiliCookie.description": "用于读取账号数据和同步播放历史，也可在 B站订阅页面右上角扫码登录",
     "settings.defaultTab.label": "默认频道",
     "settings.defaultTab.description": "首次进入 B站订阅时默认选中的频道",
     "settings.streamMode.label": "流模式",
@@ -64,6 +64,27 @@ const TRANSLATIONS = {
     modeHls: "高画质 HLS",
     modeMp4: "MP4",
     loginRequired: "{{label}}（需登录）",
+    biliAccount: "B站账号",
+    qrLogin: "扫码登录",
+    loginToSyncFeed: "登录 B站可同步动态",
+    biliLoggedIn: "B站已登录",
+    uid: "UID {{mid}}",
+    sourceQr: "扫码登录",
+    sourceSettings: "插件设置 Cookie",
+    settingsCookieHint: "当前使用插件设置中的 Cookie，如需清除请前往插件设置",
+    qrSwitchAccount: "重新扫码换号",
+    qrBackToAccount: "返回账号",
+    qrLogout: "退出登录",
+    qrLogoutFailed: "退出登录失败，请重试",
+    qrImage: "B站登录二维码",
+    qrRefresh: "刷新二维码",
+    qrLoading: "正在生成二维码…",
+    qrPending: "等待扫码，请使用手机 B站 App",
+    qrScanned: "已扫码，请在手机上确认",
+    qrExpired: "二维码已过期，请刷新",
+    qrSuccess: "B站登录成功",
+    qrGenerateFailed: "二维码生成失败，请刷新重试",
+    qrPollFailed: "暂时无法获取扫码状态，正在重试",
     creatorUploadsUnavailable: "已识别 UP 主，暂时无法获取投稿：{{reason}}",
     playEpisode: "从该集播放",
     playVideo: "播放视频",
@@ -78,7 +99,7 @@ const TRANSLATIONS = {
     "manifest.name": "Bilibili Subscriptions",
     "manifest.description": "Browse Bilibili updates, creators, Watch Later, favorites, and popular videos. Play multi-part videos and collections in high quality, and resume where you left off.",
     "settings.bilibiliCookie.label": "Bilibili Cookie",
-    "settings.bilibiliCookie.description": "Access your Bilibili account data, available video qualities, and history sync",
+    "settings.bilibiliCookie.description": "Access account data and sync playback history. You can also use QR Login in the Bilibili Subscriptions page header.",
     "settings.defaultTab.label": "Default channel",
     "settings.defaultTab.description": "The channel selected when first opening Bilibili Subscriptions",
     "settings.streamMode.label": "Stream mode",
@@ -137,6 +158,27 @@ const TRANSLATIONS = {
     modeHls: "High-quality HLS",
     modeMp4: "MP4",
     loginRequired: "{{label}} (sign-in required)",
+    biliAccount: "Bilibili account",
+    qrLogin: "QR Login",
+    loginToSyncFeed: "Sign in to sync your Bilibili feed.",
+    biliLoggedIn: "Signed in to Bilibili",
+    uid: "UID {{mid}}",
+    sourceQr: "QR Login",
+    sourceSettings: "Plugin settings Cookie",
+    settingsCookieHint: "This account uses the Cookie from plugin settings. To clear it, open plugin settings.",
+    qrSwitchAccount: "Scan again to switch accounts",
+    qrBackToAccount: "Back to account",
+    qrLogout: "Sign out",
+    qrLogoutFailed: "Could not sign out. Try again.",
+    qrImage: "Bilibili sign-in QR code",
+    qrRefresh: "Refresh QR code",
+    qrLoading: "Generating QR code…",
+    qrPending: "Waiting for you to scan with the Bilibili app",
+    qrScanned: "Code scanned. Confirm on your phone.",
+    qrExpired: "QR code expired. Refresh to try again.",
+    qrSuccess: "Signed in to Bilibili",
+    qrGenerateFailed: "Could not generate a QR code. Refresh to try again.",
+    qrPollFailed: "Could not check the QR code status. Retrying…",
     creatorUploadsUnavailable: "Creator found. Uploads are temporarily unavailable. {{reason}}",
     playEpisode: "Play from this episode",
     playVideo: "Play video",
@@ -172,11 +214,13 @@ const BACKEND_MESSAGES = {
   "360P 流畅": "360p",
   "暂无收藏夹": "There are no favorites folders",
   "暂无订阅，可在搜索框搜 UP 主或粘贴 UP 主主页链接添加订阅": "Search for a creator or paste a creator profile URL to start subscribing.",
-  "请在「设置 → 插件管理 → B站订阅」配置 B站 Cookie 后查看稍后再看": "Set your Bilibili Cookie under Settings → Plugins → Bilibili Subscriptions to view Watch Later.",
-  "请在「设置 → 插件管理 → B站订阅」配置有效的 B站 Cookie 后查看收藏夹": "Set a valid Bilibili Cookie under Settings → Plugins → Bilibili Subscriptions to view favorites.",
-  "未配置 B站 Cookie 且暂未订阅 UP 主，当前展示热门视频；可在搜索框搜 UP 主订阅，或在「设置 → 插件管理 → B站订阅」填入 Cookie 同步真实动态": "Showing popular videos. Subscribe to creators or set your Bilibili Cookie under Settings → Plugins → Bilibili Subscriptions to see your Bilibili feed.",
-  "B站 Cookie 已失效，请在插件设置中更新；当前展示本地订阅更新": "Your Bilibili Cookie has expired. Update it in the plugin settings. Showing updates from local subscriptions.",
-  "B站 Cookie 已失效，请在插件设置中更新；当前展示热门视频": "Your Bilibili Cookie has expired. Update it in the plugin settings. Showing popular videos.",
+  "登录 B站后可查看稍后再看": "Sign in to Bilibili to view Watch Later.",
+  "登录 B站后可查看收藏夹": "Sign in to Bilibili to view favorites.",
+  "登录 B站可同步动态，当前展示本地订阅更新": "Showing updates from your local subscriptions. Sign in to sync your Bilibili feed.",
+  "登录 B站可同步动态，当前展示热门视频": "Showing popular videos. Sign in to sync your Bilibili feed.",
+  "B站 Cookie 已失效；当前展示本地订阅更新": "Your Bilibili Cookie has expired. Showing updates from your local subscriptions.",
+  "B站 Cookie 已失效；当前展示热门视频": "Your Bilibili Cookie has expired. Showing popular videos.",
+  "B站 Cookie 已失效，请重新登录": "Your Bilibili Cookie has expired. Sign in again.",
   "部分 UP 主投稿暂时无法获取，请稍后刷新": "Some creator uploads are unavailable. Refresh to try again.",
   "已识别 UP 主主页": "Creator profile found",
   "已识别视频，点击即可播放": "Video found. Select it to play.",
@@ -206,6 +250,7 @@ const QUALITY_LABELS = {
   48: "720P", 32: "480P 清晰", 16: "360P 流畅", 6: "240P",
 };
 const PAGE_SIZE = 24;
+const QR_POLL_MS = 2000;
 const PLAYLIST_LIMIT = 30;
 const SCROLL_MARGIN = 320;
 let cachedPageSnapshot = null;
@@ -311,6 +356,8 @@ export function register(ctx) {
   const pendingSubscriptions = ref(new Set());
   const videoProgress = ref(new Map());
   const removedFromToview = ref(new Set());
+  const auth = ref(null);
+  const authRevision = ref(0);
   const homeLists = { toview: [], updates: [], more: [] };
   const countFormatter = new Intl.NumberFormat(t("numberLocale") === "en" ? "en" : "zh-CN", {
     notation: "compact",
@@ -319,6 +366,191 @@ export function register(ctx) {
   let settings = {};
   let updatesCursors = new Map();
   let subscriptionsRequest;
+  let authRequest;
+  let qrDialog;
+  let disposed = false;
+
+  function accountLabel(status) {
+    return status.name || (status.mid ? t("uid", { mid: status.mid }) : t("biliLoggedIn"));
+  }
+
+  function refreshAuth() {
+    if (authRequest) return authRequest;
+    const revision = authRevision.value;
+    authRequest = ctx.plugin.invoke("authStatus").then((status) => {
+      if (revision === authRevision.value) auth.value = status;
+    }).catch(() => {
+      // The feed and QR login remain available if the account check fails.
+    }).finally(() => { authRequest = undefined; });
+    return authRequest;
+  }
+
+  const BiliQrDialog = defineComponent({
+    name: "BiliQrDialog",
+    props: {
+      account: Object,
+      startWithQr: Boolean,
+      onAuth: Function,
+      onDismiss: Function,
+    },
+    setup(props) {
+      const showQr = ref(props.startWithQr);
+      const code = ref(null);
+      const phase = ref("qrLoading");
+      const signingOut = ref(false);
+      let generation = 0;
+      let interval;
+
+      function stopPolling() {
+        generation++;
+        clearInterval(interval);
+        interval = undefined;
+      }
+
+      async function generateQr() {
+        stopPolling();
+        const current = generation;
+        showQr.value = true;
+        code.value = null;
+        phase.value = "qrLoading";
+        try {
+          const qr = await ctx.plugin.invoke("bilibiliQrGenerate");
+          if (current !== generation) return;
+          code.value = qr;
+          phase.value = "qrPending";
+          let polling = false;
+          interval = setInterval(async () => {
+            if (current !== generation || polling) return;
+            if (Date.now() >= qr.expiresAt) {
+              phase.value = "qrExpired";
+              stopPolling();
+              return;
+            }
+            polling = true;
+            try {
+              const result = await ctx.plugin.invoke("bilibiliQrPoll", { key: qr.key });
+              if (current !== generation) return;
+              switch (result.status) {
+                case "pending": phase.value = "qrPending"; break;
+                case "scanned": phase.value = "qrScanned"; break;
+                case "expired":
+                  phase.value = "qrExpired";
+                  stopPolling();
+                  break;
+                case "success":
+                  phase.value = "qrSuccess";
+                  stopPolling();
+                  ctx.ui.toast.success(t("qrSuccess"));
+                  props.onAuth(result.auth);
+                  break;
+              }
+            } catch {
+              if (current === generation) phase.value = "qrPollFailed";
+            } finally {
+              polling = false;
+            }
+          }, QR_POLL_MS);
+        } catch {
+          if (current === generation) phase.value = "qrGenerateFailed";
+        }
+      }
+
+      function returnToAccount() {
+        stopPolling();
+        showQr.value = false;
+      }
+
+      async function logout() {
+        if (signingOut.value) return;
+        signingOut.value = true;
+        try {
+          props.onAuth(await ctx.plugin.invoke("logout"));
+        } catch {
+          ctx.ui.toast.error(t("qrLogoutFailed"));
+        } finally {
+          signingOut.value = false;
+        }
+      }
+
+      onMounted(() => { if (showQr.value) return generateQr(); });
+      onBeforeUnmount(() => {
+        stopPolling();
+        props.onDismiss();
+      });
+
+      return () => {
+        const status = props.account;
+        if (showQr.value) {
+          return h("div", { class: "ylb-qr-dialog" }, [
+            h("div", { class: "ylb-qr-frame" }, code.value
+              ? h("img", { class: "ylb-qr-image", src: code.value.qrSvgDataUrl, alt: t("qrImage") })
+              : phase.value === "qrLoading" ? h(Loading) : null),
+            h("div", { class: "ylb-qr-status", role: "status" }, t(phase.value)),
+            h("div", { class: "ylb-qr-actions" }, [
+              h(Button, { size: "small", disabled: phase.value === "qrLoading", onClick: generateQr }, () => t("qrRefresh")),
+              status?.loggedIn
+                ? h(Button, { size: "small", variant: "text", onClick: returnToAccount }, () => t("qrBackToAccount"))
+                : null,
+            ]),
+          ]);
+        }
+
+        const name = accountLabel(status);
+        const uid = status.mid ? t("uid", { mid: status.mid }) : "";
+        const face = toAbsoluteHttpUrl(status.face);
+        return h("div", { class: "ylb-qr-dialog" }, [
+          h("div", { class: "ylb-qr-account" }, [
+            face
+              ? h("img", { class: "ylb-up-avatar", src: face, referrerpolicy: "no-referrer", alt: "" })
+              : h("span", { class: "ylb-up-avatar", "aria-hidden": "true" }, Array.from(name)[0]),
+            h("div", { class: "ylb-up-info" }, [
+              h("strong", { class: "ylb-up-name" }, name),
+              uid && uid !== name ? h("span", { class: "ylb-up-meta" }, uid) : null,
+              h("span", { class: "ylb-up-meta" }, t(status.source === "qr" ? "sourceQr" : "sourceSettings")),
+            ]),
+          ]),
+          status.source === "settings" ? h("div", { class: "ylb-qr-status" }, t("settingsCookieHint")) : null,
+          h("div", { class: "ylb-qr-actions" }, [
+            h(Button, { size: "small", disabled: signingOut.value, onClick: generateQr }, () => t("qrSwitchAccount")),
+            status.source === "qr"
+              ? h(Button, { size: "small", variant: "text", disabled: signingOut.value, loading: signingOut.value, onClick: logout },
+                  () => t("qrLogout"))
+              : null,
+          ]),
+        ]);
+      };
+    },
+  });
+
+  async function openQrDialog(forceQr = false) {
+    if (!forceQr && !auth.value) await refreshAuth();
+    if (qrDialog || disposed) return;
+    const handle = ctx.ui.openDialog({
+      title: t("biliAccount"),
+      component: BiliQrDialog,
+      props: {
+        account: auth.value,
+        startWithQr: forceQr || !auth.value?.loggedIn,
+        onDismiss() {
+          if (qrDialog === handle) qrDialog = undefined;
+        },
+        onAuth(status) {
+          handle.close();
+          auth.value = status;
+          cachedPageSnapshot = null;
+          removedFromToview.value = new Set();
+          authRevision.value++;
+        },
+      },
+    });
+    qrDialog = handle;
+  }
+
+  const pageToolbarActions = computed(() => [{
+    label: auth.value?.loggedIn ? accountLabel(auth.value) : t("qrLogin"),
+    ...(auth.value?.loggedIn ? { dot: "success" } : {}),
+    onClick: () => openQrDialog(),
+  }]);
 
   function translateNotice(notice) {
     const prefix = "已识别 UP 主，暂时无法获取投稿：";
@@ -821,6 +1053,7 @@ export function register(ctx) {
       let opening;
       let autoTopUps = 0;
       let emptyAppends = 0;
+      let loadedAuthRevision = authRevision.value;
 
       const hidden = () => Boolean(stackPage && (
         stackPage.classList.contains("rs-page-hidden") || stackPage.getAttribute("aria-hidden") === "true"
@@ -945,6 +1178,14 @@ export function register(ctx) {
         return loadFeed(false, clear);
       }
 
+      function reloadAfterAuthChange() {
+        if (loadedAuthRevision === authRevision.value) return false;
+        loadedAuthRevision = authRevision.value;
+        filters.value = [];
+        void reload({ clear: true, toTop: true });
+        return true;
+      }
+
       function selectChannel(value) {
         if (value === tab.value) return;
         tab.value = value;
@@ -1009,6 +1250,7 @@ export function register(ctx) {
 
       function checkOnOpen() {
         if (!canUsePage() || opening) return opening;
+        void refreshAuth();
         opening = (async () => {
           try {
             settings = (await ctx.plugin.getSettings())?.settings ?? settings;
@@ -1019,12 +1261,16 @@ export function register(ctx) {
           if (!feed.value && requestSeq === 0 && CHANNELS.includes(settings.defaultTab)) {
             tab.value = settings.defaultTab;
           }
-          if (settings.refreshOnOpen !== false || !feed.value) void reload();
+          if (!reloadAfterAuthChange() && (settings.refreshOnOpen !== false || !feed.value)) void reload();
         })().finally(() => { opening = undefined; });
         return opening;
       }
 
       watch(sentinel, setupScrollObserver, { flush: "post" });
+      watch(authRevision, () => {
+        if (canUsePage()) reloadAfterAuthChange();
+        else requestSeq++;
+      });
       onMounted(() => {
         mounted = true;
         if (root.value && typeof window !== "undefined") {
@@ -1128,7 +1374,11 @@ export function register(ctx) {
         ]);
       }
 
-      function renderFeed(items) {
+      function qrLoginButton(variant) {
+        return h(Button, { size: "small", variant, onClick: () => openQrDialog(true) }, () => t("qrLogin"));
+      }
+
+      function renderFeed(items, needsLogin) {
         if (!items.length && busy.value === "replace") {
           return h("div", { class: "ylb-page-center" }, [h(Loading)]);
         }
@@ -1139,7 +1389,10 @@ export function register(ctx) {
           ]);
         }
         if (!items.length) {
-          return h(EmptyState, { title: t(keyword.value.trim() ? "emptySearch" : "emptyFeed") });
+          const empty = h(EmptyState, { title: t(keyword.value.trim() ? "emptySearch" : "emptyFeed") });
+          return needsLogin && ["toview", "favorites"].includes(tab.value)
+            ? h("div", { class: "ylb-login-empty" }, [empty, qrLoginButton("primary")])
+            : empty;
         }
         const getPlaylistItems = () => items;
         return h("div", { class: "ylb-tile-grid" }, items.map((item) => h(VideoCard, {
@@ -1172,6 +1425,9 @@ export function register(ctx) {
         const items = feed.value?.items ?? [];
         const visibleItems = tab.value === "toview" ? visibleWatchLaterItems(items) : items;
         const matchedUps = feed.value?.matchedUps ?? [];
+        const needsLogin = !keyword.value.trim() && feed.value?.loggedIn === false;
+        const showNoticeLogin = needsLogin && tab.value === "dynamic";
+        const notice = feed.value?.notice || (showNoticeLogin ? "loginToSyncFeed" : "");
         return h("div", { ref: root, class: ["ylb-page-root", props.isMobile && "ylb-page-mobile"] }, [
           h("div", { class: "ylb-toolbar" }, [
             h("div", { class: "ylb-filter-row" }, [
@@ -1183,10 +1439,13 @@ export function register(ctx) {
             ]),
             renderSubFilters(filters.value),
           ]),
-          feed.value?.notice ? h("div", { class: "ylb-notice", role: "status" }, translateNotice(feed.value.notice)) : null,
+          notice ? h("div", { class: "ylb-notice" }, [
+            h("span", { role: "status" }, translateNotice(notice)),
+            showNoticeLogin ? qrLoginButton("text") : null,
+          ]) : null,
           matchedUps.length ? h("div", { class: "ylb-matched-ups", onWheel: scrollPills },
             matchedUps.map((up) => renderMatchedUp(up, openUp))) : null,
-          renderFeed(visibleItems),
+          renderFeed(visibleItems, needsLogin),
           renderFooter(visibleItems),
         ]);
       };
@@ -1205,6 +1464,7 @@ export function register(ctx) {
       label: t("manifest.name"),
       title: t("manifest.name"),
       icon: "tv",
+      toolbarActions: pageToolbarActions,
       component: BilibiliPage,
     },
     homeSections: [
@@ -1274,6 +1534,8 @@ export function register(ctx) {
       },
     ],
     dispose() {
+      disposed = true;
+      qrDialog?.close();
       cachedPageSnapshot = null;
       disposeTranslations();
     },

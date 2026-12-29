@@ -11,7 +11,7 @@ const LIVE_MID = "34842921";
 const MOCK_VIDEO = "BV1TESTTEST1";
 const MOCK_MID = "42";
 
-function createSandbox({ settings = {}, transport = fetch } = {}) {
+function createSandbox({ settings = {}, transport = fetch, cookieHeaders = true } = {}) {
   const kv = new Map();
   const cache = new Map();
   const requests = [];
@@ -29,9 +29,11 @@ function createSandbox({ settings = {}, transport = fetch } = {}) {
   async function jsonFetch(url, options) {
     const response = await send(url, options);
     const body = options.method === "HEAD" ? "" : await response.text();
+    const setCookies = response.headers.getSetCookie();
     return {
       ok: response.ok, status: response.status, url: response.url,
-      headers: { get: name => response.headers.get(name) },
+      headers: { get: name => response.headers.get(name), ...(cookieHeaders ? { setCookies: () => setCookies } : {}) },
+      setCookies,
       json: () => JSON.parse(body), text: () => body,
     };
   }
@@ -48,6 +50,7 @@ function createSandbox({ settings = {}, transport = fetch } = {}) {
         assert.equal(options?.scope, undefined);
         kv.set(key, { value: structuredClone(value), expires: options?.ttlSec ? now + options.ttlSec * 1000 : Infinity });
       },
+      delete(key) { kv.delete(key); },
     },
     fetch(target, options = {}) {
       if (!Array.isArray(target)) return jsonFetch(target, options);
@@ -290,17 +293,195 @@ test("manifest and public modules match the v2 contract", () => {
   const sb = createSandbox();
   assert.equal(manifest.apiVersion, "2.0");
   assert.equal(manifest.id, "lzc-movie-bilibili");
+  assert.equal(manifest.version, "1.0.1");
   assert.equal(manifest.minAppVersion, "1.0.8");
   assert.deepEqual(manifest.permissions, ["network", "storage"]);
   assert.deepEqual(manifest.runtime, { backend: "backend.js", frontend: { entry: "frontend.mjs", style: "style.css" } });
   assert.deepEqual(sb.routes(), ["stream", "master", "media", "seg"]);
   assert.deepEqual(manifest.contributes.serve, sb.routes().map(route => ({ route, auth: "signed" })));
   assert.deepEqual(sb.actions(), ["listFeed", "searchVideos", "homeVideos", "inspectVideo", "preparePlay", "reportProgress",
-    "toggleSubscription", "listSubscriptions", "removeFromToview"]);
+    "toggleSubscription", "listSubscriptions", "removeFromToview", "authStatus", "bilibiliQrGenerate", "bilibiliQrPoll", "logout"]);
   const secret = manifest.settings.find(item => item.key === "bilibiliCookie");
   assert.equal(secret.secret, true);
   assert.equal(secret.type, "password");
   assert.ok(manifest.settings.every(item => !(item.secret && item.frontendReadable)));
+});
+
+const QR_KEY = "test key/+";
+const QR_URL = "https://passport.bilibili.com/x/passport-login/web/confirm?source=main-fe-header&qrcode_key=" + encodeURIComponent(QR_KEY);
+const QR_PATH = "/x/passport-login/web/qrcode";
+const NAV_PATH = "/x/web-interface/nav";
+const SIGNED_OUT = { loggedIn: false, source: "none", mid: "", name: "", face: "", updatedAt: 0 };
+
+function qrGenerateResponse() {
+  return Response.json({ code: 0, data: { qrcode_key: QR_KEY, url: QR_URL } });
+}
+
+function parseQrSvg(svgDataUrl) {
+  const prefix = "data:image/svg+xml;charset=utf-8,";
+  assert.ok(svgDataUrl.startsWith(prefix));
+  const svg = decodeURIComponent(svgDataUrl.slice(prefix.length));
+  const match = /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 (\d+) \1" shape-rendering="crispEdges"><rect width="\1" height="\1" fill="#ffffff" rx="1\.5"\/><path d="((?:M\d+ \d+h\d+v1h-\d+z)+)" fill="#111318"\/><\/svg>$/.exec(svg);
+  assert.ok(match, "The data URL contains a complete QR SVG");
+  const size = Number(match[1]) - 8;
+  assert.ok(size >= 21 && (size - 17) % 4 === 0);
+  const grid = Array.from({ length: size }, () => new Uint8Array(size));
+  for (const [, x, y, run, reverse] of match[2].matchAll(/M(\d+) (\d+)h(\d+)v1h-(\d+)z/g)) {
+    assert.equal(run, reverse);
+    assert.ok(+x >= 4 && +y >= 4 && +x + +run <= size + 4 && +y < size + 4, "Four-module white border");
+    grid[y - 4].fill(1, x - 4, +x + +run - 4);
+  }
+  assert.deepEqual(grid[0].slice(0, 8), Uint8Array.of(1, 1, 1, 1, 1, 1, 1, 0));
+  const formatBits = [
+    ...[0, 1, 2, 3, 4, 5, 7, 8].map((column) => grid[8][column]),
+    ...[7, 5, 4, 3, 2, 1, 0].map((row) => grid[row][8]),
+  ];
+  assert.equal(formatBits.reduce((n, bit) => n * 2 + bit, 0), 0x77c4, "Level L, mask 0 format bits");
+  return grid;
+}
+
+function readVersion6Qr(svgDataUrl) {
+  const grid = parseQrSvg(svgDataUrl);
+  const size = grid.length;
+  assert.equal(size, 41);
+
+  const reserved = (r, c) => (r <= 8 && c <= 8) || (r <= 8 && c >= 33) || (r >= 33 && c <= 8) ||
+    r === 6 || c === 6 || (r >= 32 && r <= 36 && c >= 32 && c <= 36);
+  const bits = [];
+  for (let col = size - 1, up = true; col > 0; col -= 2, up = !up) {
+    if (col === 6) col--;
+    for (let row = 0; row < size; row++) {
+      const r = up ? size - 1 - row : row;
+      for (const c of [col, col - 1]) {
+        if (!reserved(r, c)) bits.push(grid[r][c] ^ Number((r + c) % 2 === 0));
+      }
+    }
+  }
+  // Version 6-L interleaves the data from two blocks of 68 codewords each.
+  const dataBits = Array.from({ length: 136 }, (_, word) => {
+    const start = (2 * (word % 68) + Math.floor(word / 68)) * 8;
+    return bits.slice(start, start + 8);
+  }).flat();
+  let offset = 0;
+  function read(count) {
+    const value = dataBits.slice(offset, offset + count).reduce((n, bit) => n * 2 + bit, 0);
+    offset += count;
+    return value;
+  }
+  assert.equal(read(4), 4, "Byte mode");
+  return new TextDecoder().decode(Uint8Array.from({ length: read(8) }, () => read(8)));
+}
+
+test("QR generation yields a decodable SVG for the official login URL and records its expiry", async () => {
+  const sb = createSandbox({ transport: async (input, init) => {
+    assert.equal(input, "https://passport.bilibili.com" + QR_PATH + "/generate?source=main-fe-header");
+    assert.equal(init.headers.Cookie, undefined);
+    return qrGenerateResponse();
+  } });
+  const qr = await sb.action("bilibiliQrGenerate");
+  const entry = sb.kv.get("qr:" + QR_KEY);
+  assert.equal(qr.key, QR_KEY);
+  assert.equal(qr.url, QR_URL);
+  assert.equal(readVersion6Qr(qr.qrSvgDataUrl), QR_URL);
+  assert.equal(entry.value.expiresAt, qr.expiresAt);
+  assert.equal(entry.expires - qr.expiresAt, 60_000);
+  sb.advance(240_000);
+  assert.equal((await sb.action("bilibiliQrPoll", { key: qr.key })).status, "expired");
+  assert.equal(sb.requests.length, 1);
+});
+
+for (const cookieHeaders of [true, false]) {
+  test("QR polling and logout use user KV and " + (cookieHeaders ? "headers.setCookies()" : "res.setCookies"), async () => {
+    const settingsCookie = "SESSDATA=settings; DedeUserID=77; bili_jct=settings-csrf";
+    const qrCookie = "SESSDATA=qr%2Ctoken; bili_jct=qr-csrf; sid=qr-sid; DedeUserID=42; DedeUserID__ckMd5=uid-check";
+    const codes = [86101, 86090, 86038, 0];
+    const useFixture = fixture();
+    const sb = createSandbox({ cookieHeaders, settings: { bilibiliCookie: settingsCookie }, transport: async (input, init) => {
+      const url = new URL(input);
+      if (url.pathname === QR_PATH + "/generate") return qrGenerateResponse();
+      if (url.pathname === QR_PATH + "/poll") {
+        assert.equal(url.hostname, "passport.bilibili.com");
+        assert.equal(url.searchParams.get("source"), "main-fe-header");
+        assert.equal(url.searchParams.get("qrcode_key"), QR_KEY);
+        assert.equal(init.headers.Cookie, undefined);
+        const code = codes.shift();
+        if (code !== 0) return Response.json({ code: 0, data: { code } });
+        return Response.json({ code: 0, data: {
+          code, url: "https://www.bilibili.com/?SESSDATA=url-token&bili_jct=qr-csrf&DedeUserID=42&DedeUserID__ckMd5=uid-check",
+        } }, { headers: [
+          ["Set-Cookie", "SESSDATA=qr%2Ctoken; Domain=.bilibili.com; HttpOnly"],
+          ["Set-Cookie", "bili_jct=qr-csrf; Path=/"],
+          ["Set-Cookie", "sid=qr-sid; Expires=Wed, 21 Oct 2037 07:28:00 GMT"],
+        ] });
+      }
+      if (url.pathname === NAV_PATH) {
+        const scanned = init.headers.Cookie === qrCookie;
+        if (!scanned) assert.equal(init.headers.Cookie, settingsCookie);
+        return Response.json({ code: 0, data: {
+          isLogin: true, mid: scanned ? 42 : 77, uname: scanned ? "扫码账号" : "设置账号", face: "//i.example.net/avatar.jpg",
+        } });
+      }
+      return useFixture(input, init);
+    } });
+    const settingsAuth = await sb.action("authStatus");
+    assert.deepEqual(settingsAuth, { loggedIn: true, source: "settings", mid: "77", name: "设置账号", face: "https://i.example.net/avatar.jpg", updatedAt: 0 });
+    sb.kv.set("following:v1:77", { value: [], expires: Infinity });
+    sb.kv.set("following:v1:42", { value: [], expires: Infinity });
+    assert.equal((await sb.action("bilibiliQrPoll", { key: QR_KEY })).status, "expired");
+    await sb.action("bilibiliQrGenerate");
+    for (const expected of ["pending", "scanned", "expired"]) {
+      assert.equal((await sb.action("bilibiliQrPoll", { key: QR_KEY })).status, expected);
+    }
+    assert.ok(!sb.kv.has("qr:" + QR_KEY));
+    await sb.action("bilibiliQrGenerate");
+    const success = await sb.action("bilibiliQrPoll", { key: QR_KEY });
+    assert.equal(success.status, "success");
+    assert.deepEqual(success.auth, {
+      loggedIn: true, source: "qr", mid: "42", name: "扫码账号", face: "https://i.example.net/avatar.jpg",
+      updatedAt: sb.kv.get("auth:v1").value.updatedAt,
+    });
+    assert.ok(success.auth.updatedAt > 0);
+    assert.equal(sb.kv.get("auth:v1").value.cookie, qrCookie);
+    assert.ok(!sb.kv.has("qr:" + QR_KEY));
+    for (const mid of ["42", "77"]) assert.ok(!sb.kv.has("following:v1:" + mid));
+    assert.deepEqual(await sb.action("authStatus"), success.auth);
+    await sb.action("listFeed", { tab: "toview" });
+    assert.equal(sb.requests.at(-1).headers.Cookie, qrCookie);
+    assert.equal(sb.requests.filter(request => request.path === NAV_PATH).length, 2);
+
+    sb.kv.set("following:v1:42", { value: [], expires: Infinity });
+    assert.deepEqual(await sb.action("logout"), settingsAuth);
+    assert.ok(!sb.kv.has("auth:v1"));
+    assert.ok(!sb.kv.has("following:v1:42"));
+    await sb.action("listFeed", { tab: "toview" });
+    assert.equal(sb.requests.at(-1).headers.Cookie, settingsCookie);
+    sb.settings.bilibiliCookie = "";
+    assert.deepEqual(await sb.action("logout"), SIGNED_OUT);
+  });
+}
+
+test("settings auth status caches profiles by Cookie fingerprint for ten minutes and falls back to the UID", async () => {
+  const sb = createSandbox({ transport: async (input, init) => {
+    assert.equal(new URL(input).pathname, NAV_PATH);
+    if (init.headers.Cookie.includes("SESSDATA=first")) return Response.json({ code: -500 });
+    return Response.json({ code: 0, data: { isLogin: true, mid: 12, uname: "新账号" } });
+  } });
+  assert.deepEqual(await sb.action("authStatus"), SIGNED_OUT);
+  assert.equal(sb.requests.length, 0);
+  sb.settings.bilibiliCookie = "SESSDATA=first; DedeUserID=11";
+  assert.deepEqual(await sb.action("authStatus"), {
+    loggedIn: true, source: "settings", mid: "11", name: "UID 11", face: "", updatedAt: 0,
+  });
+  await sb.action("authStatus");
+  assert.equal(sb.requests.length, 1);
+  sb.settings.bilibiliCookie = "SESSDATA=second; DedeUserID=12";
+  assert.equal((await sb.action("authStatus")).name, "新账号");
+  sb.advance(599_999);
+  await sb.action("authStatus");
+  assert.equal(sb.requests.length, 2);
+  sb.advance(1);
+  await sb.action("authStatus");
+  assert.equal(sb.requests.length, 3);
 });
 
 test("sandbox search retries -412 with B站 device cookies and follows signed-out short links", async () => {
@@ -487,6 +668,17 @@ test("sandbox falls back from invalid sidx to signed MP4, including for lazy epi
   assert.equal(failed.reason, failed.notice);
 });
 
+test("live B站 QR generation renders the issued official login URL", { timeout: 15000 }, async () => {
+  const sb = createSandbox();
+  const { key, url, qrSvgDataUrl } = await sb.action("bilibiliQrGenerate");
+  assert.ok(key);
+  const loginUrl = new URL(url);
+  assert.equal(loginUrl.protocol, "https:");
+  assert.ok(loginUrl.hostname.endsWith(".bilibili.com"));
+  assert.equal(loginUrl.searchParams.get("qrcode_key"), key);
+  parseQrSvg(qrSvgDataUrl);
+});
+
 test("live B站 public popular, virtual ranking pages and signed-out feeds", { timeout: 35000 }, async () => {
   const sb = createSandbox();
   const popular = await sb.action("listFeed", { tab: "popular" });
@@ -508,7 +700,7 @@ test("live B站 public popular, virtual ranking pages and signed-out feeds", { t
   for (const tab of ["toview", "favorites"]) {
     const data = await sb.action("listFeed", { tab });
     assert.deepEqual(data.items, []);
-    assert.match(data.notice, /Cookie/);
+    assert.match(data.notice, /登录 B站/);
     assert.equal(data.loggedIn, false);
   }
   const home = await sb.action("homeVideos", { limit: 3 });

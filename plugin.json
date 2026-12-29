@@ -2,7 +2,7 @@
   "apiVersion": "2.0",
   "id": "lzc-movie-bilibili",
   "name": "B站订阅",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.0.8",
   "author": "AXY520",
   "description": "订阅与浏览 B站 UP 主更新、稍后再看、收藏夹与热门视频，支持 BV/链接直达、多P合集连播、断点续播与 1080P60/4K 高画质原生播放",
@@ -116,7 +116,7 @@
       "type": "password",
       "secret": true,
       "placeholder": "可选，粘贴完整 Cookie（含 SESSDATA、bili_jct、DedeUserID）",
-      "description": "保存在插件密钥存储中（日志自动脱敏）。配置后可同步动态更新、稍后再看、收藏夹、回写历史并解锁 1080P/4K 高画质；留空也可免登录订阅 UP 主和看热门视频"
+      "description": "保存在插件密钥存储中。登录后可同步动态、稍后再看、收藏夹和播放历史，并按账号权限解锁更高清晰度。也可留空并在 B站订阅页面右上角扫码登录"
     }
   ]
 }
