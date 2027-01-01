@@ -2,6 +2,7 @@
 
 const host = globalThis.host;
 const API = "https://api.bilibili.com";
+const APP_API = "https://app.bilibili.com";
 const ORIGIN = "https://www.bilibili.com";
 const PASSPORT_QR = "https://passport.bilibili.com/x/passport-login/web/qrcode";
 const AUTH_KEY = "auth:v1";
@@ -190,6 +191,11 @@ function apiData(json) {
 
 async function api(path, params, acct, form) {
   return apiData(await responseJson(await sendRequest(apiRequest(path, params, acct?.cookie, form))));
+}
+
+async function appApi(path, params) {
+  const url = APP_API + path + "?" + queryString(params);
+  return apiData(await responseJson(await sendRequest({ url, headers: requestHeaders(), timeoutMs: 8000 })));
 }
 
 async function nav(acct) {
@@ -485,28 +491,54 @@ async function aggregate(ups, page, pageSize, acct) {
   return { ...paged(Array.from(byId.values()).sort((a, b) => b.pubdate - a.pubdate), page, pageSize), notice };
 }
 
+function weeklyAppRow(row) {
+  const description = String(row.right_desc_2 || "");
+  const play = /^([\d.]+\s*[万亿]?)\s*观看/.exec(description)?.[1];
+  const date = /(\d{4})年(\d{1,2})月(\d{1,2})日/.exec(description);
+  const pubdate = date ? Date.UTC(Number(date[1]), Number(date[2]) - 1, Number(date[3])) / 1000 - 8 * 3600 : 0;
+  return {
+    bvid: row.bvid, aid: row.param, title: row.title, cover: row.cover,
+    duration: row.cover_right_text_1,
+    owner: { mid: row.author_id, name: row.right_desc_1 },
+    play, pubdate,
+  };
+}
+
 async function popular(filter, page, pageSize, acct) {
-  const activeSubFilter = POPULAR_FILTERS.some(item => item.value === filter) ? filter : "";
   let data;
-  if (activeSubFilter === "weekly") {
+  if (filter === "weekly") {
     const list = await cached("weekly:v1", 300, async () => {
-      const series = (await api("/x/web-interface/popular/series/list", {}, acct)).list || [];
+      const type = "weekly_selected";
+      let series;
+      try {
+        series = (await publicWbiApi("/x/web-interface/popular/series/list", {}, acct)).list || [];
+      } catch (error) {
+        if (![-352, -412].includes(error.code)) throw error;
+        const result = await appApi("/x/v2/show/popular/selected/series", { type });
+        series = Array.isArray(result) ? result : result.list || [];
+      }
       const number = Math.max(0, ...series.map(item => int(item.number)));
       if (!number) return [];
-      return (await api("/x/web-interface/popular/series/one", { number }, acct)).list || [];
+      try {
+        return (await publicWbiApi("/x/web-interface/popular/series/one", { number }, acct)).list || [];
+      } catch (error) {
+        if (![-352, -412].includes(error.code)) throw error;
+      }
+      const result = await appApi("/x/v2/show/popular/selected", { type, number });
+      return (result.list || []).filter(row => !row.goto || row.goto === "av").map(weeklyAppRow);
     });
     data = paged(list, page, pageSize);
-  } else if (activeSubFilter.startsWith("rank:")) {
-    const rid = activeSubFilter.slice(5);
+  } else if (filter.startsWith("rank:")) {
+    const rid = filter.slice(5);
     const list = await cached("rank:v1:" + rid, 180, async () => {
       return (await publicWbiApi("/x/web-interface/ranking/v2", { rid, type: "all" }, acct)).list || [];
     });
     data = paged(list, page, pageSize);
   } else {
-    const result = await api("/x/web-interface/popular", { pn: page, ps: pageSize }, acct);
+    const result = await publicWbiApi("/x/web-interface/popular", { pn: page, ps: pageSize }, acct);
     data = { items: result.list || [], hasMore: result.no_more != null ? !result.no_more : result.list?.length === pageSize };
   }
-  return { ...data, items: data.items.map(videoCard), subFilters: POPULAR_FILTERS, activeSubFilter };
+  return { ...data, items: data.items.map(videoCard) };
 }
 
 async function dynamic(page, pageSize, cursor, acct, local) {
@@ -555,7 +587,7 @@ async function favorites(filter, page, acct) {
 async function deviceCookie(acct) {
   const device = await cached("bili-device:v1", 1800, async () => {
     const data = await api("/x/frontend/finger/spi", {}, acct);
-    if (!data.b_3 || !data.b_4) throw new Error("B站搜索暂不可用");
+    if (!data.b_3 || !data.b_4) throw new Error("B站暂不可用，请稍后重试");
     return { buvid3: data.b_3, buvid4: data.b_4 };
   });
   const pairs = cookieParts(acct.cookie);
@@ -1437,7 +1469,9 @@ const actions = {
       } else if (tab === "favorites") {
         data = await favorites(filter, page, acct);
       } else if (tab === "popular") {
-        data = await popular(filter, page, pageSize, acct);
+        response.subFilters = POPULAR_FILTERS;
+        response.activeSubFilter = POPULAR_FILTERS.find(item => item.value === filter)?.value || "";
+        data = await popular(response.activeSubFilter, page, pageSize, acct);
       } else {
         try {
           data = await dynamic(page, pageSize, payload.cursor, acct, local);

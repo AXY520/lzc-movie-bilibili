@@ -341,7 +341,7 @@ test("manifest and public modules match the v2 contract", () => {
   const sb = createSandbox();
   assert.equal(manifest.apiVersion, "2.0");
   assert.equal(manifest.id, "lzc-movie-bilibili");
-  assert.equal(manifest.version, "1.0.4");
+  assert.equal(manifest.version, "1.0.5");
   assert.equal(manifest.minAppVersion, "1.0.8");
   assert.deepEqual(manifest.permissions, ["network", "storage"]);
   assert.deepEqual(manifest.runtime, { backend: "backend.js", frontend: { entry: "frontend.mjs", style: "style.css" } });
@@ -688,6 +688,178 @@ test("sandbox search retries -412 with B站 device cookies and follows signed-ou
   assert.equal(creatorNotice.matchedUps[0]?.mid, MOCK_MID);
 });
 
+test("sandbox weekly popular signs both endpoints, retries with device cookies and caches pages", async () => {
+  const seriesList = "/x/web-interface/popular/series/list";
+  const seriesOne = "/x/web-interface/popular/series/one";
+  const devicePath = "/x/frontend/finger/spi";
+  const loginCookie = "SESSDATA=mock; bili_jct=mock-csrf; DedeUserID=77; sid=mock-sid";
+  const retryCookie = loginCookie + "; buvid3=mock-device-3; buvid4=mock-device-4";
+  const secondVideo = "BV1TESTTEST2";
+  const fallback = fixture();
+  const sb = createSandbox({ transport: (input, init) => {
+    const { pathname } = new URL(input);
+    if (pathname === seriesList) return Response.json({ code: 0, data: { list: [{ number: 10 }, { number: 11 }] } });
+    if (pathname === seriesOne) {
+      if (init.headers.Cookie !== retryCookie) return Response.json({ code: -352 });
+      return Response.json({ code: 0, data: { list: [
+        { bvid: MOCK_VIDEO, aid: 10, cid: 101 },
+        { bvid: secondVideo, aid: 11, cid: 102 },
+      ] } });
+    }
+    return fallback(input, init);
+  } });
+  sb.kv.set("auth:v1", { value: { cookie: loginCookie }, expires: Infinity });
+
+  const query = { tab: "popular", subFilter: "weekly", pageSize: 1 };
+  const first = await sb.action("listFeed", { ...query, page: 1 });
+  assert.deepEqual(first.items.map(item => item.bvid), [MOCK_VIDEO], first.notice);
+  assert.equal(first.activeSubFilter, "weekly");
+  assert.equal(first.loggedIn, true);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(sb.requests.map(row => row.path), [NAV_PATH, seriesList, seriesOne, devicePath, seriesOne]);
+  const [, list, initial, device, retry] = sb.requests;
+  assert.equal(list.headers.Cookie, loginCookie);
+  assert.equal(initial.headers.Cookie, loginCookie);
+  assert.equal(device.headers.Cookie, loginCookie);
+  assert.equal(retry.headers.Cookie, retryCookie);
+  for (const row of [list, initial, retry]) {
+    const params = new URL(row.url).searchParams;
+    assert.match(params.get("w_rid"), /^[a-f\d]{32}$/);
+    assert.ok(Number(params.get("wts")) > 0);
+    if (row.path === seriesOne) assert.equal(params.get("number"), "11");
+  }
+  assert.equal(sb.kv.get("weekly:v1")?.value.length, 2);
+
+  const requestCount = sb.requests.length;
+  const second = await sb.action("listFeed", { ...query, page: 2 });
+  assert.deepEqual(second.items.map(item => item.bvid), [secondVideo], second.notice);
+  assert.equal(second.hasMore, false);
+  assert.equal(sb.requests.length, requestCount);
+});
+
+test("sandbox weekly popular falls back to the public App API and caches normalized videos", async t => {
+  const seriesList = "/x/web-interface/popular/series/list";
+  const seriesOne = "/x/web-interface/popular/series/one";
+  const appSeries = "/x/v2/show/popular/selected/series";
+  const appVideos = "/x/v2/show/popular/selected";
+  const loginCookie = "SESSDATA=mock; bili_jct=mock-csrf; DedeUserID=77";
+  const retryCookie = loginCookie + "; buvid3=mock-device-3; buvid4=mock-device-4";
+  const series = [{ number: 405 }, { number: 406 }];
+  const secondVideo = "BV1TESTTEST2";
+  const cover = "http://i2.hdslb.com/bfs/archive/weekly.jpg";
+  const fallback = fixture();
+  for (const [code, data] of [[-352, series], [-412, { list: series }]]) {
+    await t.test("Web still returns " + code + " after device retry", async () => {
+      const sb = createSandbox({ transport: (input, init) => {
+        const { pathname } = new URL(input);
+        if (pathname === seriesList || pathname === seriesOne) return Response.json({ code });
+        if (pathname === appSeries) return Response.json({ code: 0, data });
+        if (pathname === appVideos) {
+          return Response.json({ code: 0, data: { list: [
+            { goto: "av", bvid: MOCK_VIDEO, param: "117863465615436", title: "每周视频", cover,
+              cover_right_text_1: "11:43", author_id: 702149749, right_desc_1: "测试 UP",
+              right_desc_2: "352.4万观看 · 2026年12月28日" },
+            { goto: "bangumi", bvid: "BV1TESTTEST3", title: "非视频条目" },
+            { bvid: secondVideo, param: "11", title: "第二条" },
+          ] } });
+        }
+        return fallback(input, init);
+      } });
+      sb.kv.set("auth:v1", { value: { cookie: loginCookie }, expires: Infinity });
+
+      const query = { tab: "popular", subFilter: "weekly", pageSize: 1 };
+      const first = await sb.action("listFeed", { ...query, page: 1 });
+      assert.equal(first.items.length, 1, first.notice);
+      assert.equal(first.activeSubFilter, "weekly");
+      assert.equal(first.loggedIn, true);
+      assert.equal(first.hasMore, true);
+      const [item] = first.items;
+      assert.equal(item.bvid, MOCK_VIDEO);
+      assert.equal(item.aid, 117863465615436);
+      assert.equal(item.title, "每周视频");
+      assert.equal(item.cover, "https://i2.hdslb.com/bfs/archive/weekly.jpg@640w_360h_1c.webp");
+      assert.equal(item.ownerMid, "702149749");
+      assert.equal(item.ownerName, "测试 UP");
+      assert.equal(item.duration, 703);
+      assert.equal(item.viewCount, 3524000);
+      assert.equal(item.pubdate, Date.parse("2026-12-28T00:00:00+08:00") / 1000);
+
+      assert.deepEqual(sb.requests.map(row => row.path), [
+        NAV_PATH, seriesList, "/x/frontend/finger/spi", seriesList, appSeries, seriesOne, seriesOne, appVideos,
+      ]);
+      const [, list, , listRetry, appSeriesRequest, videos, videosRetry, appVideosRequest] = sb.requests;
+      assert.equal(list.headers.Cookie, loginCookie);
+      assert.equal(videos.headers.Cookie, loginCookie);
+      assert.equal(listRetry.headers.Cookie, retryCookie);
+      assert.equal(videosRetry.headers.Cookie, retryCookie);
+      for (const row of [appSeriesRequest, appVideosRequest]) {
+        const url = new URL(row.url);
+        assert.equal(url.origin, "https://app.bilibili.com");
+        assert.equal(url.searchParams.get("type"), "weekly_selected");
+        assert.equal(url.searchParams.has("w_rid"), false);
+        assert.equal(row.headers.Cookie, undefined);
+      }
+      assert.equal(new URL(appVideosRequest.url).searchParams.get("number"), "406");
+      assert.equal(sb.kv.get("weekly:v1")?.value.length, 2);
+
+      const requestCount = sb.requests.length;
+      const second = await sb.action("listFeed", { ...query, page: 2 });
+      assert.deepEqual(second.items.map(item => item.bvid), [secondVideo], second.notice);
+      assert.equal(second.items[0].viewCount, 0);
+      assert.equal(second.items[0].pubdate, 0);
+      assert.equal(second.hasMore, false);
+      assert.equal(sb.requests.length, requestCount);
+    });
+  }
+});
+
+test("sandbox public popular signs the request and retries -352 with device cookies", async () => {
+  const path = "/x/web-interface/popular";
+  const deviceCookie = "buvid3=mock-device-3; buvid4=mock-device-4";
+  const fallback = fixture();
+  const sb = createSandbox({ transport: (input, init) => {
+    if (new URL(input).pathname !== path) return fallback(input, init);
+    if (init.headers.Cookie !== deviceCookie) return Response.json({ code: -352 });
+    return Response.json({ code: 0, data: { list: [{ bvid: MOCK_VIDEO, aid: 10, cid: 101 }], no_more: true } });
+  } });
+
+  const feed = await sb.action("listFeed", { tab: "popular" });
+  assert.deepEqual(feed.items.map(item => item.bvid), [MOCK_VIDEO], feed.notice);
+  assert.equal(feed.activeSubFilter, "");
+  assert.equal(feed.hasMore, false);
+  assert.deepEqual(sb.requests.map(row => row.path), [NAV_PATH, path, "/x/frontend/finger/spi", path]);
+  const [, initial, , retry] = sb.requests;
+  assert.equal(initial.headers.Cookie, undefined);
+  assert.equal(retry.headers.Cookie, deviceCookie);
+  for (const row of [initial, retry]) {
+    const params = new URL(row.url).searchParams;
+    assert.match(params.get("w_rid"), /^[a-f\d]{32}$/);
+    assert.ok(Number(params.get("wts")) > 0);
+    assert.equal(params.get("pn"), "1");
+    assert.equal(params.get("ps"), "24");
+  }
+
+  const dynamic = await sb.action("listFeed", { tab: "dynamic" });
+  assert.deepEqual(dynamic.items.map(item => item.bvid), [MOCK_VIDEO], dynamic.notice);
+  assert.deepEqual(dynamic.subFilters, []);
+  assert.match(dynamic.notice, /当前展示热门视频/);
+});
+
+test("sandbox weekly popular keeps the selected filter and all options when upstream fails", async () => {
+  const fallback = fixture();
+  const sb = createSandbox({ transport: (input, init) => {
+    if (new URL(input).pathname === "/x/web-interface/popular/series/list") return Response.json({ code: -500 });
+    return fallback(input, init);
+  } });
+  const feed = await sb.action("listFeed", { tab: "popular", subFilter: "weekly" });
+  assert.deepEqual(feed.items, []);
+  assert.equal(feed.activeSubFilter, "weekly");
+  assert.deepEqual(feed.subFilters.map(filter => filter.value), [
+    "", "weekly", "rank:0", "rank:1", "rank:3", "rank:4", "rank:36", "rank:188", "rank:177", "rank:181",
+  ]);
+  assert.equal(feed.notice, "B站接口暂不可用（-500）");
+});
+
 test("sandbox subscription cache, aggregate, real page parameters, and local progress across VM instances", async () => {
   const sb = createSandbox({ transport: fixture() });
   const added = await sb.action("toggleSubscription", { mid: MOCK_MID });
@@ -892,6 +1064,22 @@ test("live B站 public popular, virtual ranking pages and signed-out feeds", { t
   }
   const home = await sb.action("homeVideos", { limit: 3 });
   assert.equal(home.items.length, 3);
+
+  const weekly1 = await sb.action("listFeed", { tab: "popular", subFilter: "weekly", page: 1 });
+  assert.ok(weekly1.items.length, weekly1.notice);
+  assert.equal(weekly1.activeSubFilter, "weekly");
+  assert.match(weekly1.items[0].cover, /^https:\/\//);
+  const weeklyPaths = ["/x/web-interface/popular/series/one", "/x/v2/show/popular/selected"];
+  const weeklyRequestCount = () => sb.requests.filter(row => weeklyPaths.includes(row.path)).length;
+  const weeklyRequests = weeklyRequestCount();
+  assert.ok(weeklyRequests > 0);
+  if (weekly1.hasMore) {
+    const weekly2 = await sb.action("listFeed", { tab: "popular", subFilter: "weekly", page: 2 });
+    assert.ok(weekly2.items.length, weekly2.notice);
+    assert.equal(weekly2.activeSubFilter, "weekly");
+    assert.match(weekly2.items[0].cover, /^https:\/\//);
+    assert.equal(weeklyRequestCount(), weeklyRequests);
+  }
 });
 
 test("live B站 public video and UP search plus BV and av direct links", { timeout: 35000 }, async () => {
